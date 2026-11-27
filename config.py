@@ -1,0 +1,101 @@
+"""Global configuration for the disagreement-gated portfolio blending study (Nifty 50)."""
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+DATA_DIR = ROOT / "data"
+RESULTS_DIR = ROOT / "results"
+FIGURES_DIR = ROOT / "figures"
+for _d in (DATA_DIR, RESULTS_DIR, FIGURES_DIR):
+    _d.mkdir(exist_ok=True)
+
+PRICES_CACHE = DATA_DIR / "nifty50_prices.parquet"
+INDEX_CACHE = DATA_DIR / "nifty50_index.parquet"
+WEIGHTS_CACHE = DATA_DIR / "weights_cache.pkl"
+RESULTS_PICKLE = RESULTS_DIR / "backtest_results.pkl"
+
+# ---------------------------------------------------------------------------
+# Universe: current Nifty 50 constituents (yfinance ".NS" suffix).
+# NOTE: using *current* constituents over the full history introduces
+# survivorship bias; this is a known limitation of the design.
+# ---------------------------------------------------------------------------
+NIFTY50_TICKERS = [
+    "ADANIENT.NS", "ADANIPORTS.NS", "APOLLOHOSP.NS", "ASIANPAINT.NS", "AXISBANK.NS",
+    "BAJAJ-AUTO.NS", "BAJFINANCE.NS", "BAJAJFINSV.NS", "BEL.NS", "BHARTIARTL.NS",
+    "CIPLA.NS", "COALINDIA.NS", "DRREDDY.NS", "EICHERMOT.NS", "ETERNAL.NS",
+    "GRASIM.NS", "HCLTECH.NS", "HDFCBANK.NS", "HDFCLIFE.NS", "HINDALCO.NS",
+    "HINDUNILVR.NS", "ICICIBANK.NS", "INDIGO.NS", "INFY.NS", "ITC.NS",
+    "JIOFIN.NS", "JSWSTEEL.NS", "KOTAKBANK.NS", "LT.NS", "M&M.NS",
+    "MARUTI.NS", "MAXHEALTH.NS", "NESTLEIND.NS", "NTPC.NS", "ONGC.NS",
+    "POWERGRID.NS", "RELIANCE.NS", "SBILIFE.NS", "SHRIRAMFIN.NS", "SBIN.NS",
+    "SUNPHARMA.NS", "TATACONSUM.NS", "TMPV.NS", "TATASTEEL.NS", "TCS.NS",
+    "TECHM.NS", "TITAN.NS", "TRENT.NS", "ULTRACEMCO.NS", "WIPRO.NS",
+]
+assert len(NIFTY50_TICKERS) == 50
+
+# Older Yahoo symbols used to back-fill history for renamed/demerged names.
+TICKER_ALIASES = {
+    "TMPV.NS": ["TATAMOTORS.NS"],
+    "ETERNAL.NS": ["ZOMATO.NS"],
+}
+INDEX_TICKER = "^NSEI"
+
+# ---------------------------------------------------------------------------
+# Sample / estimation
+# ---------------------------------------------------------------------------
+START_DATE = "2005-01-01"
+END_DATE = "2026-09-30"
+OOS_START = "2008-01-01"
+
+COV_WINDOW = 252        # trading days
+REBAL_FREQ = "M"        # monthly (month-end trading day)
+MIN_OBS = 126           # minimum valid daily returns in window for eligibility
+FFILL_LIMIT = 5         # forward-fill prices up to 5 days
+STALE_RUN = 10          # >= this many identical consecutive closes => stale data, blanked
+MAX_ABS_DAILY_RET = 0.40  # |r| above this treated as a data error (set to 0)
+
+# ---------------------------------------------------------------------------
+# Disagreement gate
+# ---------------------------------------------------------------------------
+DELTA_MAX = 0.6
+LOOKBACK_H = 36         # months of D history for percentile rank
+MIN_GATE_HISTORY = 12   # below this many past D values, p_t = 0.5
+STATIC_DELTA = 0.5      # static Tu-Zhou style blend
+
+DELTA_MAX_GRID = [0.4, 0.5, 0.6, 0.7, 0.8]
+LOOKBACK_GRID = [12, 24, 36, 48, 60]
+
+# ---------------------------------------------------------------------------
+# Costs and risk-free
+# ---------------------------------------------------------------------------
+STT = 0.001             # 0.1% each side (delivery)
+STAMP_DUTY_BUY = 0.00015
+BROKERAGE = 0.0003      # per side
+TC_ROUNDTRIP = 2 * STT + STAMP_DUTY_BUY + 2 * BROKERAGE   # = 0.275%
+
+RF_ANNUAL = 0.065
+RF_MONTHLY = (1 + RF_ANNUAL) ** (1 / 12) - 1
+RF_DAILY = (1 + RF_ANNUAL) ** (1 / 252) - 1
+
+# ---------------------------------------------------------------------------
+# Reporting
+# ---------------------------------------------------------------------------
+SUBPERIODS = {
+    "2008-2009": ("2008-01-01", "2009-12-31"),
+    "2014-2019": ("2014-01-01", "2019-12-31"),
+    "2020-2026": ("2020-01-01", "2026-09-30"),
+}
+HIGH_VOL_THRESHOLD = 0.25  # annualised 21-day vol for shading in Figure 1
+VARIANTS = ["Aggressive", "Robust", "Static", "Gated"]
+PRIMARY_PAIR = "MinVar vs EW"
+
+STRATEGY_LABELS = {
+    "min_variance": "MinVar",
+    "max_sharpe": "MaxSharpe",
+    "hrp": "HRP",
+    "inverse_vol": "InvVol",
+    "ledoit_wolf_minvar": "LW-MinVar",
+    "equal_weight": "EW",
+    "erc": "ERC",
+}
+
+CACHE_VERSION = "v2"

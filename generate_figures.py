@@ -1,0 +1,132 @@
+"""Figures for the paper (static matplotlib, saved as PDF + PNG)."""
+from __future__ import annotations
+
+import pickle
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt  # noqa: E402
+import numpy as np  # noqa: E402
+import pandas as pd  # noqa: E402
+from matplotlib.colors import LinearSegmentedColormap  # noqa: E402
+
+import config as cfg  # noqa: E402
+from metrics import sharpe_ratio  # noqa: E402
+
+# Validated categorical palette (fixed order) and neutral inks.
+SERIES = {"Aggressive": "#257de0", "Robust": "#f47230", "Static": "#00b894", "Gated": "#6a4ce2"}
+INK, INK2, GRID, AXIS = "#191919", "#666666", "#e7e7e7", "#c2c2c2"
+SHADE = "#efefef"
+BLUE_RAMP = ["#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#2370cd", "#1757ac", "#0e3d7e"]
+
+plt.rcParams.update({
+    "font.size": 9, "axes.edgecolor": AXIS, "axes.labelcolor": INK2, "xtick.color": INK2,
+    "ytick.color": INK2, "axes.grid": True, "grid.color": GRID, "grid.linewidth": 0.6,
+    "axes.spines.top": False, "axes.spines.right": False, "legend.frameon": False,
+    "axes.titlecolor": INK, "axes.titlesize": 10, "axes.titleweight": "semibold",
+})
+
+
+def _save(fig, name):
+    for ext in ("pdf", "png"):
+        fig.savefig(cfg.FIGURES_DIR / f"{name}.{ext}", dpi=200, bbox_inches="tight")
+    plt.close(fig)
+
+
+def _high_vol_spans(vix: pd.Series):
+    flag = (vix > cfg.HIGH_VOL_THRESHOLD).astype(int)
+    spans, start = [], None
+    for t, f in flag.items():
+        if f and start is None:
+            start = t
+        elif not f and start is not None:
+            spans.append((start, t))
+            start = None
+    if start is not None:
+        spans.append((start, flag.index[-1]))
+    return spans
+
+
+def figure1(res, pair=cfg.PRIMARY_PAIR):
+    gate = res["gate"][pair].loc[cfg.OOS_START:]
+    vix = res["robustness"]["vol_proxy"]["vol_daily"]["vix_proxy"].loc[cfg.OOS_START:]
+    spans = _high_vol_spans(vix)
+    fig, axes = plt.subplots(3, 1, figsize=(8, 7), sharex=True)
+    specs = [("D", "D$_t$ (Mahalanobis, daily TE)"), ("p", "p$_t$ (percentile rank)"),
+             ("delta", "δ$_t$ (weight on aggressive)")]
+    for ax, (col, lab) in zip(axes, specs):
+        for a, b in spans:
+            ax.axvspan(a, b, color=SHADE, lw=0, zorder=0)
+        ax.plot(gate.index, gate[col], color=SERIES["Aggressive"], lw=1.6, zorder=2)
+        ax.set_ylabel(lab)
+    axes[1].set_ylim(0, 1)
+    axes[2].set_ylim(0, cfg.DELTA_MAX * 1.05)
+    axes[2].axhline(cfg.STATIC_DELTA, color=INK2, lw=0.8, ls="--")
+    axes[2].text(gate.index[0], cfg.STATIC_DELTA + 0.01, "static δ = 0.5", color=INK2, fontsize=8, va="bottom")
+    axes[0].set_title(f"Disagreement gate — {pair} (Nifty 50). Shaded: 21-day vol > "
+                      f"{cfg.HIGH_VOL_THRESHOLD:.0%} ann.", loc="left")
+    _save(fig, "figure1_disagreement_timeseries")
+
+
+def figure2(res, pair=cfg.PRIMARY_PAIR):
+    fig, ax = plt.subplots(figsize=(8, 4.5))
+    ends = {}
+    for v in cfg.VARIANTS:
+        net = res["net"][(pair, v)]
+        wealth = (1 + net).cumprod()
+        wealth = pd.concat([pd.Series([1.0], index=[net.index[0] - pd.offsets.MonthEnd(1)]), wealth])
+        ax.plot(wealth.index, wealth.values, color=SERIES[v], lw=2 if v == "Gated" else 1.4,
+                label=f"{v} (net SR {sharpe_ratio(net):.2f})")
+        ends[v] = (wealth.index[-1], np.log10(wealth.values[-1]))
+    # De-collide end labels (min spacing in log10 units), then place them.
+    order = sorted(ends, key=lambda k: ends[k][1])
+    ys, gap = [], 0.07
+    for k in order:
+        y = ends[k][1]
+        ys.append(max(y, ys[-1] + gap) if ys else y)
+    for k, y in zip(order, ys):
+        ax.annotate(k, (ends[k][0], 10 ** y), xytext=(4, 0), textcoords="offset points",
+                    color=INK, fontsize=8, va="center", annotation_clip=False)
+    ax.set_yscale("log")
+    ax.set_ylabel("Growth of ₹1 (log, net of costs)")
+    ax.set_title(f"Cumulative net returns — {pair}", loc="left")
+    ax.legend(loc="upper left")
+    _save(fig, "figure2_cumulative_returns")
+
+
+def figure3(res):
+    pairs = list(res["gate"].keys())
+    M = pd.DataFrame({v: [sharpe_ratio(res["net"][(p, v)]) for p in pairs] for v in cfg.VARIANTS}, index=pairs)
+    cmap = LinearSegmentedColormap.from_list("blue", BLUE_RAMP)
+    fig, ax = plt.subplots(figsize=(6.5, 6))
+    im = ax.imshow(M.values, cmap=cmap, aspect="auto")
+    ax.grid(False)
+    ax.set_xticks(range(len(M.columns)), M.columns)
+    ax.set_yticks(range(len(M.index)), M.index)
+    mid = (np.nanmin(M.values) + np.nanmax(M.values)) / 2
+    for i in range(M.shape[0]):
+        for j in range(M.shape[1]):
+            val = M.values[i, j]
+            ax.text(j, i, f"{val:.2f}", ha="center", va="center", fontsize=8,
+                    color="#ffffff" if val > mid else INK)
+    for s in ax.spines.values():
+        s.set_visible(False)
+    cb = fig.colorbar(im, ax=ax, fraction=0.04)
+    cb.set_label("Net Sharpe ratio (ann.)", color=INK2)
+    cb.outline.set_visible(False)
+    ax.set_title("Net Sharpe ratio: 10 pairs × 4 variants", loc="left")
+    _save(fig, "figure3_sharpe_heatmap")
+
+
+def main(res: dict | None = None):
+    if res is None:
+        with open(cfg.RESULTS_PICKLE, "rb") as f:
+            res = pickle.load(f)
+    figure1(res)
+    figure2(res)
+    figure3(res)
+
+
+if __name__ == "__main__":
+    main()

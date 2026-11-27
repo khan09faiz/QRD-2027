@@ -1,0 +1,155 @@
+"""Download, clean and cache Nifty 50 price data from Yahoo Finance."""
+from __future__ import annotations
+
+import logging
+
+import numpy as np
+import pandas as pd
+
+import config as cfg
+
+log = logging.getLogger(__name__)
+
+
+def _yf_download(tickers, start, end) -> pd.DataFrame:
+    import yfinance as yf
+
+    end_excl = (pd.Timestamp(end) + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+    raw = yf.download(
+        tickers, start=start, end=end_excl, auto_adjust=True,
+        progress=False, group_by="column", threads=True,
+    )
+    if raw is None or raw.empty:
+        return pd.DataFrame()
+    close = raw["Close"]
+    if isinstance(close, pd.Series):
+        close = close.to_frame(tickers if isinstance(tickers, str) else tickers[0])
+    close.index = pd.to_datetime(close.index).tz_localize(None)
+    return close.sort_index()
+
+
+def _splice(primary: pd.Series, alias: pd.Series) -> pd.Series:
+    """Back-fill `primary` with earlier `alias` history, chain-linked at the first overlap."""
+    primary, alias = primary.dropna(), alias.dropna()
+    if alias.empty:
+        return primary
+    if primary.empty:
+        return alias
+    overlap = primary.index.intersection(alias.index)
+    if len(overlap) == 0:
+        return primary
+    d0 = overlap[0]
+    earlier = alias.loc[: d0].iloc[:-1] * (primary.loc[d0] / alias.loc[d0])
+    return pd.concat([earlier, primary.loc[d0:]]).sort_index()
+
+
+def download_prices(tickers=None, start=cfg.START_DATE, end=cfg.END_DATE) -> pd.DataFrame:
+    tickers = list(tickers or cfg.NIFTY50_TICKERS)
+    log.info("Downloading %d tickers from Yahoo Finance...", len(tickers))
+    prices = _yf_download(tickers, start, end)
+
+    # Retry tickers that came back empty, one by one.
+    missing = [t for t in tickers if t not in prices or prices[t].notna().sum() == 0]
+    for t in missing:
+        try:
+            s = _yf_download([t], start, end)
+            if not s.empty:
+                prices[t] = s.iloc[:, 0]
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Retry failed for %s: %s", t, exc)
+
+    # Back-fill renamed / demerged names from their older Yahoo symbol.
+    for t, aliases in cfg.TICKER_ALIASES.items():
+        for a in aliases:
+            try:
+                s = _yf_download([a], start, end)
+            except Exception:  # noqa: BLE001
+                continue
+            if s.empty:
+                continue
+            base = prices[t] if t in prices else pd.Series(dtype=float)
+            if s.iloc[:, 0].first_valid_index() is not None and (
+                base.first_valid_index() is None
+                or s.iloc[:, 0].first_valid_index() < base.first_valid_index()
+            ):
+                log.info("Splicing history of %s into %s", a, t)
+                prices[t] = _splice(base, s.iloc[:, 0]).reindex(prices.index.union(s.index))
+    return prices.sort_index()
+
+
+def blank_stale_prices(prices: pd.DataFrame, max_run: int = cfg.STALE_RUN) -> pd.DataFrame:
+    """Set to NaN the repeats in any run of >= max_run identical consecutive closes.
+
+    Yahoo occasionally serves a frozen price for years (e.g. NESTLEIND.NS 2005-2009),
+    which would masquerade as a zero-variance asset in minimum-variance optimisers.
+    """
+    out = prices.copy()
+    for c in out.columns:
+        s = out[c]
+        valid = s.dropna()
+        same = valid.eq(valid.shift())
+        run_id = (~same).cumsum()
+        run_len = same.groupby(run_id).transform("sum")
+        stale = same & (run_len >= max_run)
+        if stale.any():
+            log.warning("%s: blanking %d stale prices (runs of >= %d identical closes)",
+                        c, int(stale.sum()), max_run)
+            out.loc[stale[stale].index, c] = np.nan
+    return out
+
+
+def clean_prices(prices: pd.DataFrame) -> pd.DataFrame:
+    """Blank stale runs, forward-fill gaps of up to FFILL_LIMIT days, then drop
+    tickers with too little data."""
+    prices = prices.sort_index()
+    prices = prices.dropna(how="all")
+    prices = blank_stale_prices(prices)
+    prices = prices.ffill(limit=cfg.FFILL_LIMIT)
+    keep = [c for c in prices.columns if prices[c].notna().sum() >= cfg.MIN_OBS]
+    dropped = sorted(set(prices.columns) - set(keep))
+    if dropped:
+        log.warning("Dropping tickers with < %d observations: %s", cfg.MIN_OBS, dropped)
+    return prices[keep].dropna(how="all")
+
+
+def load_prices(force_download: bool = False) -> pd.DataFrame:
+    """Return cleaned daily adjusted close prices (date index, ticker columns)."""
+    if cfg.PRICES_CACHE.exists() and not force_download:
+        prices = pd.read_parquet(cfg.PRICES_CACHE)
+    else:
+        prices = download_prices()
+        if prices.empty:
+            raise RuntimeError("Price download returned no data.")
+        prices.to_parquet(cfg.PRICES_CACHE)
+    prices = prices.loc[cfg.START_DATE: cfg.END_DATE]
+    return clean_prices(prices)
+
+
+def load_index(force_download: bool = False) -> pd.Series:
+    """Nifty 50 index level (^NSEI). Falls back to None if unavailable."""
+    if cfg.INDEX_CACHE.exists() and not force_download:
+        s = pd.read_parquet(cfg.INDEX_CACHE).iloc[:, 0]
+    else:
+        try:
+            df = _yf_download([cfg.INDEX_TICKER], cfg.START_DATE, cfg.END_DATE)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Index download failed: %s", exc)
+            return None
+        if df.empty:
+            return None
+        df.columns = ["NIFTY50"]
+        df.to_parquet(cfg.INDEX_CACHE)
+        s = df.iloc[:, 0]
+    return s.loc[cfg.START_DATE: cfg.END_DATE].ffill(limit=cfg.FFILL_LIMIT).dropna()
+
+
+def compute_returns(prices: pd.DataFrame) -> pd.DataFrame:
+    """Simple daily returns; implausible moves (|r| > MAX_ABS_DAILY_RET) set to 0."""
+    rets = prices.pct_change(fill_method=None).iloc[1:]
+    bad = rets.abs() > cfg.MAX_ABS_DAILY_RET
+    n_bad = int(bad.values.sum())
+    if n_bad:
+        log.warning("Zeroing %d implausible daily returns (|r| > %.0f%%)",
+                    n_bad, 100 * cfg.MAX_ABS_DAILY_RET)
+        rets = rets.mask(bad, 0.0)
+    return rets.replace([np.inf, -np.inf], np.nan)
