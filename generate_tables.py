@@ -21,28 +21,41 @@ def table1_main(res) -> pd.DataFrame:
     rows = []
     for (pair, v), net in res["net"].items():
         m = summary_metrics(net, res["gross"][(pair, v)], res["turnover"][(pair, v)])
-        delta = {"Aggressive": 1.0, "Robust": 0.0, "Static": cfg.STATIC_DELTA}.get(v)
-        if delta is None:
-            delta = float(res["gate"][pair]["delta"].reindex(res["weights"][(pair, v)].index).mean())
-        rows.append({"Pair": pair, "Variant": v, **m, "Mean delta": delta})
+        idx = res["weights"][(pair, v)].index
+        delta = {"Aggressive": 1.0, "Robust": 0.0, "Static": cfg.STATIC_DELTA,
+                 "Gate-P": res["gate"][pair]["delta"].reindex(idx).mean(),
+                 "Gate-R": res["gate_r"][pair]["delta"].reindex(idx).mean(),
+                 "Matched": res["gate_r"][pair]["delta"].reindex(idx).mean()}[v]
+        rows.append({"Pair": pair, "Variant": v, **m, "Mean delta": float(delta)})
     return pd.DataFrame(rows)
 
 
-def table2_sharpe_tests(res) -> pd.DataFrame:
+def table2_sharpe_tests(res, main: str = cfg.MAIN_VARIANT) -> pd.DataFrame:
     rows = []
     for pair in res["gate"]:
-        g = res["net"][(pair, "Gated")]
-        for other in ("Aggressive", "Robust", "Static"):
+        g = res["net"][(pair, main)]
+        for other in (v for v in cfg.VARIANTS if v != main):
             o = res["net"][(pair, other)]
             z, p = ledoit_wolf_sharpe_test(g, o)
-            rows.append({"Pair": pair, "Comparison": f"Gated vs {other}",
-                         "SR Gated": sharpe_ratio(g), f"SR Other": sharpe_ratio(o),
+            rows.append({"Pair": pair, "Comparison": f"{main} vs {other}",
+                         f"SR {main}": sharpe_ratio(g), "SR Other": sharpe_ratio(o),
                          "SR Diff": sharpe_ratio(g) - sharpe_ratio(o), "z": z, "p-value": p})
     return pd.DataFrame(rows)
 
 
+def _distinct_keys(net: dict) -> list:
+    """Drop duplicate return series (e.g. the same Robust portfolio in five pairs)."""
+    seen, keys = set(), []
+    for k, s in net.items():
+        sig = tuple(np.round(s.values, 10))
+        if sig not in seen:
+            seen.add(sig)
+            keys.append(k)
+    return keys
+
+
 def table3_deflated(res) -> pd.DataFrame:
-    keys = list(res["net"].keys())
+    keys = _distinct_keys(res["net"])  # each distinct strategy is one trial
     srs_m = {k: sharpe_ratio(res["net"][k]) / np.sqrt(12) for k in keys}  # monthly SR
     sr_std = float(np.std(list(srs_m.values()), ddof=1))
     n_trials = len(keys)
@@ -92,6 +105,12 @@ def main(res: dict | None = None) -> dict:
         rob["lookback_sensitivity"].to_csv(out / "table8_lookback_sensitivity.csv", float_format="%.6f")
         rob["vol_proxy"]["r2"].to_csv(out / "table9_vol_proxy_r2.csv", float_format="%.6f")
         rob["vol_proxy"]["performance"].to_csv(out / "table10_vol_gate_performance.csv", float_format="%.6f")
+        if "bps_validation" in rob:
+            rob["bps_validation"]["summary"].to_csv(out / "table11_bps_validation.csv", header=["value"],
+                                                    float_format="%.6f")
+    tables["table12"] = pd.DataFrame({p: g["delta"].describe()[["mean", "std", "min", "max"]]
+                                      for p, g in res["gate_r"].items()}).T
+    tables["table12"].to_csv(out / "table12_gate_r_delta_by_pair.csv", float_format="%.6f")
     return tables
 
 

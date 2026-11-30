@@ -8,8 +8,9 @@ import pandas as pd
 
 import config as cfg
 from data_loader import compute_returns
-from disagreement_gate import percentile_rank
-from metrics import sharpe_ratio
+from disagreement_gate import (percentile_rank, ratio_gate, self_disagreement,
+                               stationary_bootstrap_indices)
+from metrics import annualised_vol, sharpe_ratio
 
 log = logging.getLogger(__name__)
 
@@ -28,7 +29,7 @@ def _ols(y: np.ndarray, X: np.ndarray) -> dict:
 
 
 def run_sensitivity_delta_max(backtest, grid=cfg.DELTA_MAX_GRID) -> pd.DataFrame:
-    """Net Sharpe of the gated strategy for each pair × δ_max."""
+    """Gate-P: net Sharpe for each pair × δ_max."""
     out = {}
     for pair, _, _ in backtest.pairs:
         out[pair] = {dm: sharpe_ratio(backtest.run_gated(pair, delta_max=dm)["net"]) for dm in grid}
@@ -38,7 +39,7 @@ def run_sensitivity_delta_max(backtest, grid=cfg.DELTA_MAX_GRID) -> pd.DataFrame
 
 
 def run_sensitivity_lookback(backtest, grid=cfg.LOOKBACK_GRID) -> pd.DataFrame:
-    """Net Sharpe of the gated strategy for each pair × lookback H (months)."""
+    """Gate-P: net Sharpe for each pair × lookback H (months)."""
     out = {}
     for pair, _, _ in backtest.pairs:
         out[pair] = {h: sharpe_ratio(backtest.run_gated(pair, lookback=h)["net"]) for h in grid}
@@ -52,15 +53,15 @@ def run_alternative_distances(backtest) -> pd.DataFrame:
     correlation of each distance's D_t with the Mahalanobis D_t."""
     rows = []
     for pair, a, r in backtest.pairs:
-        base = backtest.disagreement_series(a.__name__, r.__name__, "mahalanobis")
+        base = backtest.disagreement_series(a.__name__, r.__name__, "tracking_error")
         row = {"pair": pair}
-        for dist in ("mahalanobis", "euclidean", "cosine"):
+        for dist in ("tracking_error", "euclidean", "cosine"):
             res = backtest.run_gated(pair, distance=dist)
             row[f"{dist}_net_sharpe"] = sharpe_ratio(res["net"])
             row[f"{dist}_mean_delta"] = float(res["delta"].mean())
-            if dist != "mahalanobis":
+            if dist != "tracking_error":
                 d = backtest.disagreement_series(a.__name__, r.__name__, dist)
-                row[f"{dist}_spearman_vs_mahal"] = float(base.corr(d, method="spearman"))
+                row[f"{dist}_spearman_vs_te"] = float(base.corr(d, method="spearman"))
         rows.append(row)
     return pd.DataFrame(rows).set_index("pair")
 
@@ -104,32 +105,102 @@ def _orthogonal_gate(D: pd.Series, X: pd.DataFrame, delta_max: float, lookback: 
 
 
 def run_volatility_proxy_test(backtest, prices=None, index_prices: pd.Series | None = None) -> dict:
-    """Is D_t just volatility in disguise?"""
+    """Is the gate just volatility in disguise?
+
+    Regresses D_t and each gate's delta on realised vol and the VIX proxy. Theory says
+    Gate-P loads on the volatility level and Gate-R (scale-free) does not.
+    """
     vol = volatility_proxies(backtest, index_prices)
     vol_m = vol.reindex(backtest.rebal_dates)[["realised_vol", "vix_proxy"]]
+    X_cols = ["realised_vol", "vix_proxy"]
     r2_rows, perf_rows = [], []
     for pair, a, r in backtest.pairs:
-        D = backtest.disagreement_series(a.__name__, r.__name__, "mahalanobis")
-        df = pd.concat([D.rename("D"), vol_m], axis=1).loc[cfg.OOS_START:].dropna()
-        ols = _ols(df["D"].values, df[["realised_vol", "vix_proxy"]].values)
-        r2_rows.append({"pair": pair, "R2": ols["r2"], "adj_R2": ols["adj_r2"],
-                        "beta_realised_vol": ols["params"][1], "beta_vix_proxy": ols["params"][2],
-                        "t_realised_vol": ols["t"][1], "t_vix_proxy": ols["t"][2], "n_obs": ols["n"]})
-
+        D = backtest.disagreement_series(a.__name__, r.__name__, "tracking_error")
         gated = backtest.run_gated(pair)
+        gate_r = backtest.run_gate_r(pair)
+        signals = {"D": D, "delta_gate_p": gated["delta"], "delta_gate_r": gate_r["delta"]}
+        row = {"pair": pair}
+        for name, y in signals.items():
+            df = pd.concat([y.rename("y"), vol_m], axis=1).loc[cfg.OOS_START:].dropna()
+            ols = _ols(df["y"].values, df[X_cols].values)
+            row[f"R2_{name}"] = ols["r2"]
+            if name == "D":
+                row.update({"beta_realised_vol": ols["params"][1], "t_realised_vol": ols["t"][1],
+                            "beta_vix_proxy": ols["params"][2], "t_vix_proxy": ols["t"][2], "n_obs": ols["n"]})
+        r2_rows.append(row)
+
         vol_gate = backtest.gate_from_signal(vol_m["vix_proxy"], backtest.delta_max, backtest.lookback)
         vol_res = backtest.run_gated(pair, delta_series=vol_gate["delta"])
         orth_delta = _orthogonal_gate(D, vol_m.reindex(D.index), backtest.delta_max, backtest.lookback)
         orth_res = backtest.run_gated(pair, delta_series=orth_delta)
         perf_rows.append({
             "pair": pair,
-            "disagreement_gate_net_sharpe": sharpe_ratio(gated["net"]),
+            "gate_r_net_sharpe": sharpe_ratio(gate_r["net"]),
+            "gate_p_net_sharpe": sharpe_ratio(gated["net"]),
             "volatility_gate_net_sharpe": sharpe_ratio(vol_res["net"]),
-            "orthogonalised_gate_net_sharpe": sharpe_ratio(orth_res["net"]),
-            "corr_delta_D_vs_vol": float(gated["delta"].corr(vol_res["delta"])),
+            "orthogonalised_gate_p_net_sharpe": sharpe_ratio(orth_res["net"]),
+            "corr_delta_gate_p_vs_vol_gate": float(gated["delta"].corr(vol_res["delta"])),
+            "corr_delta_gate_r_vs_vol_gate": float(gate_r["delta"].corr(vol_res["delta"])),
         })
     return {
         "r2": pd.DataFrame(r2_rows).set_index("pair"),
         "performance": pd.DataFrame(perf_rows).set_index("pair"),
         "vol_daily": vol,
     }
+
+
+# ---------------------------------------------------------------------------
+# H1: Gate-R vs the analytical shrinkage intensity (unconstrained GMV vs 1/N)
+# ---------------------------------------------------------------------------
+def _gmv_unconstrained(R: np.ndarray) -> np.ndarray:
+    S = np.cov(R, rowvar=False)
+    w = np.linalg.solve(S, np.ones(S.shape[0]))
+    return w / w.sum()
+
+
+def bps_alpha(R: np.ndarray) -> float:
+    """Consistent shrinkage intensity of Bodnar, Parolya & Schmid (2018) toward 1/N.
+
+    R_b = (1 - c)(b'Sb)(1'S^-1 1) - 1,  alpha = (1 - c)R_b / (c + (1 - c)R_b),  c = N/T.
+    TODO(verify): check against eqs. 2.24-2.26 of the paper.
+    """
+    T, N = R.shape
+    c = N / T
+    S = np.cov(R, rowvar=False)
+    b, one = np.full(N, 1.0 / N), np.ones(N)
+    r_b = (1 - c) * (b @ S @ b) * (one @ np.linalg.solve(S, one)) - 1
+    return float(np.clip((1 - c) * r_b / (c + (1 - c) * r_b), 0.0, 1.0))
+
+
+def run_bps_validation(backtest) -> dict:
+    """Compare Gate-R's delta with the analytical intensity on the same unconstrained GMV."""
+    rows, w_r, w_b = {}, {}, {}
+    for t in backtest.sim_dates:
+        elig, window = backtest._eligible_window(t)
+        R = window.values
+        T, N = R.shape
+        M = backtest.covs[t][1]
+        w, b = _gmv_unconstrained(R), np.full(N, 1.0 / N)
+        rng = np.random.default_rng([cfg.BOOT_SEED, int(t.strftime("%Y%m%d"))])
+        idx = stationary_bootstrap_indices(T, cfg.BOOT_BLOCK, cfg.BOOT_B, rng)
+        d_boot = np.array([_gmv_unconstrained(R[i]) - b for i in idx])
+        d = w - b
+        delta = ratio_gate(float(d @ M @ d), self_disagreement(d_boot, M))
+        alpha = bps_alpha(R)
+        rows[t] = {"delta_gate_r": delta, "alpha_bps": alpha, "c": N / T}
+        w_r[t] = pd.Series(delta * w + (1 - delta) * b, index=elig)
+        w_b[t] = pd.Series(alpha * w + (1 - alpha) * b, index=elig)
+    df = pd.DataFrame(rows).T
+    frame = lambda x: pd.DataFrame(x).T.reindex(columns=backtest.tickers).fillna(0.0)  # noqa: E731
+    net_r, net_b = backtest.simulate(frame(w_r))["net"], backtest.simulate(frame(w_b))["net"]
+    summary = pd.Series({
+        "corr_delta_alpha": df["delta_gate_r"].corr(df["alpha_bps"]),
+        "mean_abs_diff": (df["delta_gate_r"] - df["alpha_bps"]).abs().mean(),
+        "mean_delta_gate_r": df["delta_gate_r"].mean(),
+        "mean_alpha_bps": df["alpha_bps"].mean(),
+        "ann_vol_gate_r": annualised_vol(net_r),
+        "ann_vol_bps": annualised_vol(net_b),
+        "net_sharpe_gate_r": sharpe_ratio(net_r),
+        "net_sharpe_bps": sharpe_ratio(net_b),
+    })
+    return {"series": df, "summary": summary}

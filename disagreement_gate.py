@@ -1,22 +1,24 @@
-"""Disagreement measures between aggressive and robust weights, and the gate.
+"""Disagreement measures and the two gates.
 
-The gate sets the weight on the aggressive portfolio:
-    w_t = δ_t · w_A + (1 − δ_t) · w_R,   δ_t = δ_max · (1 − p_t),
-where p_t is the percentile rank of today's disagreement D_t within its trailing
-history. High disagreement -> lean on the robust (naive) portfolio.
+δ is always the weight on the aggressive portfolio: w = δ·w_A + (1 − δ)·w_R.
+
+Gate-R (main rule). With active bet d = w_A − w_R and metric matrix M (covariance):
+    cross-disagreement  D² = d'Md                       (ex-ante tracking error²)
+    self-disagreement   V  = E‖d_b − d̄‖²_M over bootstrap resamples of the window
+    δ = max(0, 1 − V / D²)
+E[D²] = signal + V, so δ estimates signal / (signal + noise): the Tu–Zhou optimum.
+
+Gate-P (benchmark). δ = δ_max · (1 − p_t), p_t = percentile rank of D within its
+own trailing history. It reacts to the volatility level, which Gate-R does not.
 """
 from __future__ import annotations
 
 import numpy as np
 
 
-def mahalanobis_distance(w_a, w_r, cov) -> float:
-    """Covariance-weighted distance sqrt(Δw' Σ Δw).
-
-    In weight space the natural metric is Σ (weights are dual to returns, whose
-    metric is Σ⁻¹), so this is the Mahalanobis norm of the weight difference and
-    equals the ex-ante tracking error between the two portfolios (daily units).
-    """
+# --------------------------------------------------------------------- distances
+def tracking_error(w_a, w_r, cov) -> float:
+    """Ex-ante tracking error sqrt(d'Σd) between two portfolios (daily units)."""
     d = np.asarray(w_a, float) - np.asarray(w_r, float)
     return float(np.sqrt(max(d @ np.asarray(cov) @ d, 0.0)))
 
@@ -31,6 +33,14 @@ def cosine_dissimilarity(w_a, w_r) -> float:
     return float(1.0 - (a @ r) / denom) if denom > 0 else 0.0
 
 
+DISTANCES = {
+    "tracking_error": lambda a, r, cov: tracking_error(a, r, cov),
+    "euclidean": lambda a, r, cov: euclidean_distance(a, r),
+    "cosine": lambda a, r, cov: cosine_dissimilarity(a, r),
+}
+
+
+# ------------------------------------------------------------------------ Gate-P
 def percentile_rank(history, current: float) -> float:
     """Mid-rank percentile of `current` within `history` (in [0, 1])."""
     h = np.asarray(history, float)
@@ -41,18 +51,42 @@ def percentile_rank(history, current: float) -> float:
 
 
 def compute_gate(d_history: list, d_current: float, delta_max: float) -> float:
-    """δ_t = δ_max · (1 − p_t), p_t = percentile rank of d_current vs d_history."""
-    p_t = percentile_rank(d_history, d_current)
-    return float(delta_max * (1.0 - p_t))
+    """Gate-P: δ = δ_max · (1 − p_t)."""
+    return float(delta_max * (1.0 - percentile_rank(d_history, d_current)))
 
 
-def blend_weights(w_a, w_r, delta_t: float) -> np.ndarray:
-    """δ_t on the aggressive portfolio, (1 − δ_t) on the robust one."""
+# ------------------------------------------------------------------------ Gate-R
+def stationary_bootstrap_indices(T: int, mean_block: float, B: int, rng) -> np.ndarray:
+    """B × T row indices from the stationary bootstrap (Politis & Romano 1994).
+
+    Each row starts a new block with probability 1/mean_block, otherwise continues
+    the previous block (wrapping around). Whole days are resampled, so cross-asset
+    correlation is kept; blocks keep short-run volatility clustering.
+    """
+    idx = np.empty((B, T), dtype=int)
+    idx[:, 0] = rng.integers(T, size=B)
+    p_new = 1.0 / mean_block
+    for t in range(1, T):
+        new = rng.random(B) < p_new
+        idx[:, t] = np.where(new, rng.integers(T, size=B), (idx[:, t - 1] + 1) % T)
+    return idx
+
+
+def self_disagreement(d_boot, metric) -> float:
+    """V = mean_b (d_b − d̄)' M (d_b − d̄) for bootstrap active bets d_boot (B × N)."""
+    dev = np.asarray(d_boot, float)
+    dev = dev - dev.mean(axis=0)
+    return float(np.mean(np.einsum("bi,ij,bj->b", dev, np.asarray(metric, float), dev)))
+
+
+def ratio_gate(d2: float, v: float) -> float:
+    """Gate-R: δ = max(0, 1 − V/D²); δ = 0 when the portfolios coincide."""
+    if not (np.isfinite(d2) and np.isfinite(v)) or d2 <= 0:
+        return 0.0
+    return float(min(1.0, max(0.0, 1.0 - v / d2)))
+
+
+# ------------------------------------------------------------------------ blend
+def blend_weights(w_a, w_r, delta_t) -> np.ndarray:
+    """δ on the aggressive portfolio, (1 − δ) on the robust one."""
     return delta_t * np.asarray(w_a, float) + (1.0 - delta_t) * np.asarray(w_r, float)
-
-
-DISTANCES = {
-    "mahalanobis": lambda a, r, cov: mahalanobis_distance(a, r, cov),
-    "euclidean": lambda a, r, cov: euclidean_distance(a, r),
-    "cosine": lambda a, r, cov: cosine_dissimilarity(a, r),
-}
