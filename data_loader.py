@@ -143,6 +143,24 @@ def load_index(force_download: bool = False) -> pd.Series:
     return s.loc[cfg.START_DATE: cfg.END_DATE].ffill(limit=cfg.FFILL_LIMIT).dropna()
 
 
+def load_india_vix(force_download: bool = False) -> pd.Series | None:
+    """India VIX close (^INDIAVIX), in index points. None if unavailable."""
+    if cfg.VIX_CACHE.exists() and not force_download:
+        s = pd.read_parquet(cfg.VIX_CACHE).iloc[:, 0]
+    else:
+        try:
+            df = _yf_download([cfg.VIX_TICKER], cfg.START_DATE, cfg.END_DATE)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("India VIX download failed: %s", exc)
+            return None
+        if df.empty:
+            return None
+        df.columns = ["INDIAVIX"]
+        df.to_parquet(cfg.VIX_CACHE)
+        s = df.iloc[:, 0]
+    return s.loc[cfg.START_DATE: cfg.END_DATE].dropna()
+
+
 def compute_returns(prices: pd.DataFrame) -> pd.DataFrame:
     """Simple daily returns; implausible moves (|r| > MAX_ABS_DAILY_RET) set to 0."""
     rets = prices.pct_change(fill_method=None).iloc[1:]

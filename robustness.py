@@ -66,11 +66,13 @@ def run_alternative_distances(backtest) -> pd.DataFrame:
     return pd.DataFrame(rows).set_index("pair")
 
 
-def volatility_proxies(backtest, index_prices: pd.Series | None) -> pd.DataFrame:
-    """Month-end realised vol (63d) and VIX proxy (21d rolling std), annualised.
+def volatility_proxies(backtest, index_prices: pd.Series | None,
+                       india_vix: pd.Series | None = None) -> pd.DataFrame:
+    """Daily realised vol (63d), 21-day vol and India VIX, all annualised (H3, §5.3).
 
     Uses Nifty 50 index returns; dates before the index history begins are filled
-    with the equal-weighted universe return as a proxy.
+    with the equal-weighted universe return. Dates before India VIX exists use the
+    21-day realised vol in its place (logged).
     """
     ew = backtest.returns.mean(axis=1)
     if index_prices is not None and len(index_prices) > 0:
@@ -80,10 +82,19 @@ def volatility_proxies(backtest, index_prices: pd.Series | None) -> pd.DataFrame
     else:
         log.warning("No index data; using equal-weighted universe as market proxy.")
         mkt = ew
-    vix = mkt.rolling(21).std() * np.sqrt(252)
+    vol_21d = mkt.rolling(21).std() * np.sqrt(252)
     rv = mkt.rolling(63).std() * np.sqrt(252)
-    daily = pd.DataFrame({"mkt_ret": mkt, "vix_proxy": vix, "realised_vol": rv})
-    return daily
+    if india_vix is not None and len(india_vix) > 0:
+        vix = (india_vix / 100.0).reindex(mkt.index).ffill(limit=cfg.FFILL_LIMIT)
+        n_fill = int(vix.isna().sum())
+        if n_fill:
+            log.info("India VIX missing on %d days (before %s); using 21-day vol there.",
+                     n_fill, india_vix.index.min().date())
+        vix = vix.combine_first(vol_21d)
+    else:
+        log.warning("No India VIX data; using 21-day realised vol in its place.")
+        vix = vol_21d
+    return pd.DataFrame({"mkt_ret": mkt, "vol_21d": vol_21d, "india_vix": vix, "realised_vol": rv})
 
 
 def _orthogonal_gate(D: pd.Series, X: pd.DataFrame, delta_max: float, lookback: int) -> pd.Series:
@@ -95,8 +106,8 @@ def _orthogonal_gate(D: pd.Series, X: pd.DataFrame, delta_max: float, lookback: 
         lo = max(0, i - lookback)
         y, x = Dv[lo: i + 1], Xv[lo: i + 1]
         ok = np.isfinite(y) & np.all(np.isfinite(x), axis=1)
-        if ok.sum() < max(cfg.MIN_GATE_HISTORY, x.shape[1] + 2) or not ok[-1]:
-            deltas[t] = delta_max * 0.5
+        if ok.sum() < max(lookback, x.shape[1] + 2) or not ok[-1]:   # same H-month rule as Gate-P
+            deltas[t] = np.nan
             continue
         beta, *_ = np.linalg.lstsq(x[ok], y[ok], rcond=None)
         e = y[ok] - x[ok] @ beta
@@ -104,15 +115,16 @@ def _orthogonal_gate(D: pd.Series, X: pd.DataFrame, delta_max: float, lookback: 
     return pd.Series(deltas)
 
 
-def run_volatility_proxy_test(backtest, prices=None, index_prices: pd.Series | None = None) -> dict:
+def run_volatility_proxy_test(backtest, prices=None, index_prices: pd.Series | None = None,
+                              india_vix: pd.Series | None = None) -> dict:
     """Is the gate just volatility in disguise?
 
-    Regresses D_t and each gate's delta on realised vol and the VIX proxy. Theory says
+    Regresses D_t and each gate's delta on realised vol and India VIX. Theory says
     Gate-P loads on the volatility level and Gate-R (scale-free) does not.
     """
-    vol = volatility_proxies(backtest, index_prices)
-    vol_m = vol.reindex(backtest.rebal_dates)[["realised_vol", "vix_proxy"]]
-    X_cols = ["realised_vol", "vix_proxy"]
+    vol = volatility_proxies(backtest, index_prices, india_vix)
+    X_cols = ["realised_vol", "india_vix"]
+    vol_m = vol.reindex(backtest.rebal_dates)[X_cols]
     r2_rows, perf_rows = [], []
     for pair, a, r in backtest.pairs:
         D = backtest.disagreement_series(a.__name__, r.__name__, "tracking_error")
@@ -126,19 +138,23 @@ def run_volatility_proxy_test(backtest, prices=None, index_prices: pd.Series | N
             row[f"R2_{name}"] = ols["r2"]
             if name == "D":
                 row.update({"beta_realised_vol": ols["params"][1], "t_realised_vol": ols["t"][1],
-                            "beta_vix_proxy": ols["params"][2], "t_vix_proxy": ols["t"][2], "n_obs": ols["n"]})
+                            "beta_india_vix": ols["params"][2], "t_india_vix": ols["t"][2], "n_obs": ols["n"]})
         r2_rows.append(row)
 
-        vol_gate = backtest.gate_from_signal(vol_m["vix_proxy"], backtest.delta_max, backtest.lookback)
+        vol_gate = backtest.gate_from_signal(vol_m["india_vix"], backtest.delta_max, backtest.lookback)
         vol_res = backtest.run_gated(pair, delta_series=vol_gate["delta"])
         orth_delta = _orthogonal_gate(D, vol_m.reindex(D.index), backtest.delta_max, backtest.lookback)
         orth_res = backtest.run_gated(pair, delta_series=orth_delta)
+        # Comparisons involving history-based gates use their common period (§5.2).
+        common = gated["net"].index.intersection(vol_res["net"].index).intersection(orth_res["net"].index)
+        sr = lambda r: sharpe_ratio(r["net"].reindex(common))  # noqa: E731
         perf_rows.append({
             "pair": pair,
-            "gate_r_net_sharpe": sharpe_ratio(gate_r["net"]),
-            "gate_p_net_sharpe": sharpe_ratio(gated["net"]),
-            "volatility_gate_net_sharpe": sharpe_ratio(vol_res["net"]),
-            "orthogonalised_gate_p_net_sharpe": sharpe_ratio(orth_res["net"]),
+            "months": len(common),
+            "gate_r_net_sharpe": sr(gate_r),
+            "gate_p_net_sharpe": sr(gated),
+            "volatility_gate_net_sharpe": sr(vol_res),
+            "orthogonalised_gate_p_net_sharpe": sr(orth_res),
             "corr_delta_gate_p_vs_vol_gate": float(gated["delta"].corr(vol_res["delta"])),
             "corr_delta_gate_r_vs_vol_gate": float(gate_r["delta"].corr(vol_res["delta"])),
         })

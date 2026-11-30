@@ -13,7 +13,7 @@ import generate_figures
 import generate_tables
 import robustness
 from backtest import Backtest
-from data_loader import load_index, load_prices
+from data_loader import load_india_vix, load_index, load_prices
 from strategies import AGGRESSIVE, ROBUST
 
 
@@ -57,6 +57,7 @@ def main():
 
     prices = load_prices()
     index_prices = load_index()
+    india_vix = load_india_vix()
     log.info("Prices: %d days x %d tickers (%s to %s)", *prices.shape,
              prices.index.min().date(), prices.index.max().date())
 
@@ -69,7 +70,7 @@ def main():
         "delta_sensitivity": robustness.run_sensitivity_delta_max(bt, cfg.DELTA_MAX_GRID),
         "lookback_sensitivity": robustness.run_sensitivity_lookback(bt, cfg.LOOKBACK_GRID),
         "alt_distances": robustness.run_alternative_distances(bt),
-        "vol_proxy": robustness.run_volatility_proxy_test(bt, prices, index_prices),
+        "vol_proxy": robustness.run_volatility_proxy_test(bt, prices, index_prices, india_vix),
         "bps_validation": robustness.run_bps_validation(bt),
     }
     log.info("Robustness done (%.1fs)", time.time() - t0)
@@ -122,7 +123,7 @@ def print_summary(res, tables, bt):
 
     rob = res["robustness"]
     r2 = rob["vol_proxy"]["r2"]
-    print("\nVol-proxy test — mean R² on realised vol + VIX proxy: "
+    print("\nVol-proxy test — mean R² on realised vol + India VIX: "
           f"D_t {r2['R2_D'].mean():.3f} | δ Gate-P {r2['R2_delta_gate_p'].mean():.3f} | "
           f"δ Gate-R {r2['R2_delta_gate_r'].mean():.3f}")
     print(rob["vol_proxy"]["performance"].round(3).to_string())
