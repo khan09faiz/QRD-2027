@@ -13,6 +13,7 @@ INDEX_CACHE = DATA_DIR / "nifty50_index.parquet"
 WEIGHTS_CACHE = DATA_DIR / "weights_cache.pkl"
 BOOT_CACHE = DATA_DIR / "bootstrap_cache.pkl"
 RESULTS_PICKLE = RESULTS_DIR / "backtest_results.pkl"
+MC_RESULTS_PICKLE = RESULTS_DIR / "montecarlo_results.pkl"
 
 # ---------------------------------------------------------------------------
 # Universe: current Nifty 50 constituents (yfinance ".NS" suffix).
@@ -110,3 +111,19 @@ STRATEGY_LABELS = {
 }
 
 CACHE_VERSION = "v2"
+
+# ---------------------------------------------------------------------------
+# Monte Carlo (paper Section 4, Appendix C): unconstrained GMV vs 1/N
+# ---------------------------------------------------------------------------
+MC_T = COV_WINDOW                 # window length; c = N / MC_T
+MC_N_GRID = [25, 50, 100, 150]    # c ≈ 0.10, 0.20, 0.40, 0.60
+MC_SCENARIOS = ["S1", "S2", "S3"] # static / changing signal / changing volatility
+MC_PATHS = 5                      # independent paths per scenario and N
+MC_MONTHS = 200                   # windows per path (one full sine cycle in S2, S3)
+MC_STATES = 9                     # sine wave discretised to this many parameter states
+MC_TRUTH_REPS = 5000              # fresh windows per state for the true d̄, S, V
+MC_BOOT_B = BOOT_B
+MC_SEED = 2027
+MC_S2_DISPERSION = (0.5, 1.5)     # S2: β dispersion multiplier range (total variance held fixed)
+MC_S3_SCALE = (0.5, 2.0)          # S3: return-scale multiplier range
+MC_MIN_IDIO_SHARE = 0.05          # S2 floor: idiosyncratic variance ≥ this share of total

@@ -28,8 +28,12 @@ graph TD
     tab --> met
     fig --> met
 
-    tests[tests/test_gate.py] --> gate
+    tests[tests/] --> gate
     tests --> st
+    tests --> mc
+
+    mc[montecarlo.py<br/>paper §4] --> gate
+    mc -.-> dl
 
     cfg[(config.py<br/>all constants)]
     dl -.-> cfg
@@ -85,6 +89,23 @@ For each rebalance date *t*, using only data dated ≤ *t*:
 | `robustness.py` | δ_max/lookback grids, alternative distances, vol-proxy test, analytical (BPS) check |
 | `metrics.py` | Sharpe, vol, Ledoit–Wolf Sharpe-difference test, deflated Sharpe |
 | `generate_tables.py` / `generate_figures.py` | Read the results pickle and write `results/` and `figures/` |
+| `montecarlo.py` | Paper §4: simulated factor-model returns with known truth; Tables A–C. Run on its own with `python montecarlo.py` |
+
+## Monte Carlo (`montecarlo.py`)
+
+Independent of the backtest. It only reads the price cache once to calibrate a one-factor model.
+
+1. **Calibrate** β_i, σ_ε,i, μ_f, σ_f on the full sample. This sets the design only and is never used to trade.
+2. For each scenario (S1 static, S2 β dispersion moves at fixed total variance, S3 volatility scale
+   moves) and each N in `MC_N_GRID`, draw N stocks and build a path of `MC_MONTHS` windows whose
+   parameters follow one sine cycle, discretised to `MC_STATES` levels.
+3. **Truth** per level: d̄, S, V and δ* = S/(S+V) from `MC_TRUTH_REPS` fresh windows.
+4. **Each window:** Gate-R (bootstrap, LW metric), Gate-P (percentile of past D²), static, both
+   standalone strategies and the oracle, each scored by L(δ) = ‖δ·d̂ − d̄‖²_Σ.
+5. **Output:** `results/tableA_mc_v_accuracy.csv`, `tableB_mc_loss.csv`, `tableC_mc_gate_response.csv`,
+   and every window in `results/montecarlo_results.pkl` (git-ignored).
+
+Cells run in parallel processes with single-threaded BLAS. Multithreaded BLAS is about 70× slower for these small solves.
 
 ## Caches
 

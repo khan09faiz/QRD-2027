@@ -24,6 +24,7 @@ First full run downloads prices from Yahoo into `data/` (git-ignored) and caches
 - `robustness.py` — sensitivity grids, alternative distances, volatility-proxy tests, analytical (BPS) check.
 - `metrics.py` — performance metrics, Ledoit–Wolf Sharpe test, deflated Sharpe ratio.
 - `generate_tables.py`, `generate_figures.py` — outputs to `results/` and `figures/`.
+- `montecarlo.py` — paper §4 simulation (known truth, S1–S3); run alone: `python montecarlo.py`.
 - `tests/` — math invariants of the gate; run before every commit.
 
 Data flow: `data_loader` → `Backtest(prices, pairs)` → `run_full()` → `robustness.*` → pickle → tables, figures.
