@@ -17,16 +17,23 @@ def load_results() -> dict:
         return pickle.load(f)
 
 
-def table1_main(res) -> pd.DataFrame:
+def common_start(res) -> pd.Timestamp:
+    """First month in which every variant exists (Gate-P needs H months of history, §5.2)."""
+    return max(s.index[0] for s in res["net"].values())
+
+
+def table1_main(res, start=None) -> pd.DataFrame:
     rows = []
     for (pair, v), net in res["net"].items():
-        m = summary_metrics(net, res["gross"][(pair, v)], res["turnover"][(pair, v)])
+        net, gross, to = (x.loc[start:] for x in (net, res["gross"][(pair, v)], res["turnover"][(pair, v)]))
+        m = summary_metrics(net, gross, to)
         idx = res["weights"][(pair, v)].index
         delta = {"Aggressive": 1.0, "Robust": 0.0, "Static": cfg.STATIC_DELTA,
                  "Gate-P": res["gate"][pair]["delta"].reindex(idx).mean(),
                  "Gate-R": res["gate_r"][pair]["delta"].reindex(idx).mean(),
                  "Matched": res["gate_r"][pair]["delta"].reindex(idx).mean()}[v]
-        rows.append({"Pair": pair, "Variant": v, **m, "Mean delta": float(delta)})
+        rows.append({"Pair": pair, "Variant": v, "Start": net.index[0].date(), "Months": len(net),
+                     **m, "Mean delta": float(delta)})
     return pd.DataFrame(rows)
 
 
@@ -36,10 +43,12 @@ def table2_sharpe_tests(res, main: str = cfg.MAIN_VARIANT) -> pd.DataFrame:
         g = res["net"][(pair, main)]
         for other in (v for v in cfg.VARIANTS if v != main):
             o = res["net"][(pair, other)]
-            z, p = ledoit_wolf_sharpe_test(g, o)
-            rows.append({"Pair": pair, "Comparison": f"{main} vs {other}",
-                         f"SR {main}": sharpe_ratio(g), "SR Other": sharpe_ratio(o),
-                         "SR Diff": sharpe_ratio(g) - sharpe_ratio(o), "z": z, "p-value": p})
+            common = g.index.intersection(o.index)   # Gate-P comparisons: common period (§5.2)
+            g_c, o_c = g.reindex(common), o.reindex(common)
+            z, p = ledoit_wolf_sharpe_test(g_c, o_c)
+            rows.append({"Pair": pair, "Comparison": f"{main} vs {other}", "Months": len(common),
+                         f"SR {main}": sharpe_ratio(g_c), "SR Other": sharpe_ratio(o_c),
+                         "SR Diff": sharpe_ratio(g_c) - sharpe_ratio(o_c), "z": z, "p-value": p})
     return pd.DataFrame(rows)
 
 
@@ -76,8 +85,8 @@ def table5_subperiods(res) -> pd.DataFrame:
     for (pair, v), net in res["net"].items():
         for name, (a, b) in cfg.SUBPERIODS.items():
             s = net.loc[a:b]
-            if len(s) < 3:
-                continue
+            if len(s) < 3 or net.index[0] > pd.Timestamp(a) + pd.offsets.MonthEnd(1):
+                continue   # the variant does not cover the whole sub-period
             rows.append({"Pair": pair, "Variant": v, "Period": name, "Months": len(s),
                          "Ann. Return": annualised_return(s), "Ann. Vol": annualised_vol(s),
                          "Net Sharpe": sharpe_ratio(s), "Max DD": max_drawdown(s)})
@@ -89,11 +98,13 @@ def main(res: dict | None = None) -> dict:
     out = cfg.RESULTS_DIR
     tables = {
         "table1": table1_main(res),
+        "table1_common": table1_main(res, start=common_start(res)),
         "table2": table2_sharpe_tests(res),
         "table3": table3_deflated(res),
         "table5": table5_subperiods(res),
     }
     tables["table1"].to_csv(out / "table1_main_results.csv", index=False, float_format="%.6f")
+    tables["table1_common"].to_csv(out / "table1b_common_period.csv", index=False, float_format="%.6f")
     tables["table2"].to_csv(out / "table2_sharpe_tests.csv", index=False, float_format="%.6f")
     tables["table3"].to_csv(out / "table3_deflated_sr.csv", index=False, float_format="%.6f")
     tables["table5"].to_csv(out / "table5_subperiods.csv", index=False, float_format="%.6f")

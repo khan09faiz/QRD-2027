@@ -1,6 +1,6 @@
 # QRD-2027: Disagreement-Gated Portfolio Blending
 
-Backtest code for the paper *Disagreement-Gated Portfolio Blending* (Nifty 50, 2008–2026).
+Backtest code for the paper *Disagreement-Gated Portfolio Blending* (Nifty 50 and Nifty 100, 2008–2026).
 
 Each month we hold `w = δ·w_A + (1-δ)·w_R`, a blend of an optimised ("aggressive") portfolio `w_A`
 and a naive ("robust") one `w_R`. The blend weight δ comes from how much the two disagree compared with
@@ -16,7 +16,13 @@ how much the optimiser disagrees with *itself* under bootstrap resampling:
 pip install -r requirements.txt          # Python 3.10+
 python -m pytest -q                      # unit tests, synthetic data, ~15 s
 python run_backtest.py                   # full run: downloads data, ~minutes first time, then cached
+QRD_UNIVERSE=nifty100 python run_backtest.py   # same for Nifty 100 -> results/nifty100/, figures/nifty100/
 ```
+
+`gate_r/` holds an independent second implementation used to cross-check the main results
+(see [gate_r/README_RUN.md](gate_r/README_RUN.md)).
+
+For the Monte Carlo study (paper §4), run `python montecarlo.py`, which writes Tables A–C to `results/`.
 
 Outputs: tables in `results/`, figures in `figures/`. To rebuild them from the saved pickle without
 re-running the backtest, use `python generate_tables.py` and `python generate_figures.py`.

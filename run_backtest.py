@@ -13,7 +13,7 @@ import generate_figures
 import generate_tables
 import robustness
 from backtest import Backtest
-from data_loader import load_index, load_prices
+from data_loader import load_india_vix, load_index, load_prices
 from strategies import AGGRESSIVE, ROBUST
 
 
@@ -57,7 +57,8 @@ def main():
 
     prices = load_prices()
     index_prices = load_index()
-    log.info("Prices: %d days x %d tickers (%s to %s)", *prices.shape,
+    india_vix = load_india_vix()
+    log.info("Universe %s | prices: %d days x %d tickers (%s to %s)", cfg.UNIVERSE, *prices.shape,
              prices.index.min().date(), prices.index.max().date())
 
     pairs = build_pairs()
@@ -69,7 +70,7 @@ def main():
         "delta_sensitivity": robustness.run_sensitivity_delta_max(bt, cfg.DELTA_MAX_GRID),
         "lookback_sensitivity": robustness.run_sensitivity_lookback(bt, cfg.LOOKBACK_GRID),
         "alt_distances": robustness.run_alternative_distances(bt),
-        "vol_proxy": robustness.run_volatility_proxy_test(bt, prices, index_prices),
+        "vol_proxy": robustness.run_volatility_proxy_test(bt, prices, index_prices, india_vix),
         "bps_validation": robustness.run_bps_validation(bt),
     }
     log.info("Robustness done (%.1fs)", time.time() - t0)
@@ -89,7 +90,7 @@ def print_summary(res, tables, bt):
     pd.set_option("display.max_columns", 20)
     t1 = tables["table1"]
     print("\n" + "=" * 100)
-    print(f"OOS: {bt.month_index[0].date()} to {bt.month_index[-1].date()} "
+    print(f"Universe: {cfg.UNIVERSE} | OOS: {bt.month_index[0].date()} to {bt.month_index[-1].date()} "
           f"({len(bt.month_index)} months) | universe {bt.returns.shape[1]} tickers, "
           f"{int(res['n_assets'].min())}-{int(res['n_assets'].max())} eligible per month")
     print(f"Gate-R: B={cfg.BOOT_B}, block={cfg.BOOT_BLOCK}d | Gate-P: δ_max={cfg.DELTA_MAX}, H={cfg.LOOKBACK_H}m | "
@@ -125,6 +126,10 @@ def print_summary(res, tables, bt):
     print("\nVol-proxy test — mean R² on realised vol + VIX proxy: "
           f"D_t {r2['R2_D'].mean():.3f} | δ Gate-P {r2['R2_delta_gate_p'].mean():.3f} | "
           f"δ Gate-R {r2['R2_delta_gate_r'].mean():.3f}")
+    if "R2_D_ivix" in r2:
+        print("Vol-proxy test — mean R² on realised vol + India VIX: "
+              f"D_t {r2['R2_D_ivix'].mean():.3f} | δ Gate-P {r2['R2_delta_gate_p_ivix'].mean():.3f} | "
+              f"δ Gate-R {r2['R2_delta_gate_r_ivix'].mean():.3f}")
     print(rob["vol_proxy"]["performance"].round(3).to_string())
     print("\nGate-R vs analytical intensity (unconstrained GMV vs 1/N):")
     print(rob["bps_validation"]["summary"].round(4).to_string())

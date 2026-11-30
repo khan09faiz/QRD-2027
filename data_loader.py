@@ -1,4 +1,4 @@
-"""Download, clean and cache Nifty 50 price data from Yahoo Finance."""
+"""Download, clean and cache Nifty 50 / Nifty 100 price data from Yahoo Finance."""
 from __future__ import annotations
 
 import logging
@@ -44,7 +44,7 @@ def _splice(primary: pd.Series, alias: pd.Series) -> pd.Series:
 
 
 def download_prices(tickers=None, start=cfg.START_DATE, end=cfg.END_DATE) -> pd.DataFrame:
-    tickers = list(tickers or cfg.NIFTY50_TICKERS)
+    tickers = list(tickers or cfg.TICKERS)
     log.info("Downloading %d tickers from Yahoo Finance...", len(tickers))
     prices = _yf_download(tickers, start, end)
 
@@ -114,9 +114,11 @@ def clean_prices(prices: pd.DataFrame) -> pd.DataFrame:
 
 def load_prices(force_download: bool = False) -> pd.DataFrame:
     """Return cleaned daily adjusted close prices (date index, ticker columns)."""
-    if cfg.PRICES_CACHE.exists() and not force_download:
-        prices = pd.read_parquet(cfg.PRICES_CACHE)
-    else:
+    prices = pd.read_parquet(cfg.PRICES_CACHE) if cfg.PRICES_CACHE.exists() and not force_download else None
+    if prices is not None and set(prices.columns) != set(cfg.TICKERS):
+        log.warning("Price cache tickers differ from config.TICKERS; re-downloading.")
+        prices = None
+    if prices is None:
         prices = download_prices()
         if prices.empty:
             raise RuntimeError("Price download returned no data.")
@@ -153,3 +155,21 @@ def compute_returns(prices: pd.DataFrame) -> pd.DataFrame:
                     n_bad, 100 * cfg.MAX_ABS_DAILY_RET)
         rets = rets.mask(bad, 0.0)
     return rets.replace([np.inf, -np.inf], np.nan)
+
+
+def load_india_vix(force_download: bool = False) -> pd.Series | None:
+    """India VIX daily close (^INDIAVIX; Yahoo history starts Mar-2008). None if unavailable."""
+    if cfg.INDIA_VIX_CACHE.exists() and not force_download:
+        s = pd.read_parquet(cfg.INDIA_VIX_CACHE).iloc[:, 0]
+    else:
+        try:
+            df = _yf_download([cfg.INDIA_VIX_TICKER], cfg.START_DATE, cfg.END_DATE)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("India VIX download failed: %s", exc)
+            return None
+        if df.empty:
+            return None
+        df.columns = ["INDIAVIX"]
+        df.to_parquet(cfg.INDIA_VIX_CACHE)
+        s = df.iloc[:, 0]
+    return s.loc[cfg.START_DATE: cfg.END_DATE].dropna()

@@ -1,4 +1,4 @@
-# QRD-2027 — Disagreement-gated portfolio blending (Nifty 50)
+# QRD-2027 — Disagreement-gated portfolio blending (Nifty 50 / Nifty 100)
 
 Research backtest for the paper *Disagreement-Gated Portfolio Blending*. It blends an optimised
 ("aggressive") portfolio with a naive ("robust") one and tests whether disagreement between them
@@ -9,6 +9,7 @@ tells us how much to trust the optimiser.
 pip install -r requirements.txt
 python -m pytest -q                 # fast unit tests (synthetic data, no network)
 python run_backtest.py              # full pipeline: data -> backtest -> robustness -> tables -> figures
+QRD_UNIVERSE=nifty100 python run_backtest.py   # Nifty 100; outputs in results/nifty100/, figures/nifty100/
 python generate_tables.py           # rebuild tables from results/backtest_results.pkl
 python generate_figures.py          # rebuild figures from the same pickle
 ```
@@ -24,6 +25,7 @@ First full run downloads prices from Yahoo into `data/` (git-ignored) and caches
 - `robustness.py` — sensitivity grids, alternative distances, volatility-proxy tests, analytical (BPS) check.
 - `metrics.py` — performance metrics, Ledoit–Wolf Sharpe test, deflated Sharpe ratio.
 - `generate_tables.py`, `generate_figures.py` — outputs to `results/` and `figures/`.
+- `montecarlo.py` — paper §4 simulation (known truth, S1–S3); run alone: `python montecarlo.py`.
 - `tests/` — math invariants of the gate; run before every commit.
 
 Data flow: `data_loader` → `Backtest(prices, pairs)` → `run_full()` → `robustness.*` → pickle → tables, figures.
