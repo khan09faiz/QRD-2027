@@ -3,309 +3,243 @@ Main Backtest Engine for Gate-R
 ===============================
 Monthly rebalancing with daily drift, transaction costs,
 and all combining rules evaluated simultaneously.
+
+Revised vs. the original archive version (first gate_r commit in git history):
+  * Fixes ticker/weight misalignment: the estimation window is now taken for
+    exactly the tickers in the universe (the original dropped any ticker with
+    a NaN anywhere in its full history, so weights were mapped to the wrong
+    names once late listings entered).
+  * Turnover and costs are computed against the drifted previous portfolio
+    aligned by ticker (the original reset to 1/N whenever membership changed).
+    The first month is costed as a purchase from cash.
+  * Adds the matched-average constant blend (H6): δ = time-average of Gate-R δ_t.
+  * Bootstrap resamples are shared across all (optimiser, benchmark) pairs at a
+    given date. The original already used the same seed (BOOTSTRAP_SEED + i)
+    for every pair, so resample indices are identical; this just avoids
+    recomputing them. Dates are processed in parallel.
+  * Daily returns are cleaned of Yahoo data errors (data_loader.clean_returns).
+  * Stale-price tickers (>10% zero-return days in window) are excluded.
+  * Non-finite bootstrap weights fall back to the full-sample weights.
+  * Records 21-day realised volatility and India VIX at each rebalance date for
+    the volatility-proxy regressions (H3).
 """
 
+import os
 import numpy as np
 import pandas as pd
-from typing import Dict, List, Tuple, Optional
-from bootstrap import compute_gate_r, compute_gate_p, compute_metric_matrix
+from typing import Dict, List, Optional
+from concurrent.futures import ProcessPoolExecutor
+
+from bootstrap import compute_gate_p, compute_metric_matrix, stationary_bootstrap_idx
 from strategies import OPTIMISER_FUNCS, BENCHMARK_FUNCS
 from config import (
     WINDOW, B_RESAMPLES, MEAN_BLOCK_LEN, BOOTSTRAP_SEED,
     GATE_P_DELTA_MAX, GATE_P_H,
-    COST_BUY, COST_SELL, RF_DAILY, RF_MONTHLY,
+    COST_BUY, COST_SELL, RF_DAILY,
 )
-import warnings
+
+RULES = ['Optimised', 'Naive', 'Fixed_0.5', 'Matched_avg', 'Gate_R', 'Gate_P']
+
+# ── worker state (set once per process) ────────────────────────────────
+_RETURNS = None
+
+
+def _init_worker(returns: pd.DataFrame):
+    global _RETURNS
+    _RETURNS = returns
+
+
+def _universe(returns: pd.DataFrame, date) -> List[str]:
+    rets = returns.loc[returns.index <= date]
+    if len(rets) < WINDOW:
+        return []
+    w = rets.iloc[-WINDOW:]
+    valid = w.columns[w.notna().all()]
+    # Exclude stale-price tickers (>10% zero-return days in the window;
+    # typical share is ~0.4%). Catches e.g. NESTLEIND 2005-2010 on Yahoo.
+    stale = (w[valid] == 0).mean() > 0.10
+    return [t for t in valid if not stale[t] and w[t].std() > 1e-10]
+
+
+def _date_task(args):
+    """All optimiser/benchmark weights + Gate-R stats for one rebalance date."""
+    i, date = args
+    returns = _RETURNS
+    tickers = _universe(returns, date)
+    if len(tickers) < 10:
+        return None
+    R = returns.loc[returns.index <= date, tickers].iloc[-WINDOW:].values - RF_DAILY
+    T, N = R.shape
+    metric_cov = compute_metric_matrix(R)
+
+    names = list(OPTIMISER_FUNCS) + list(BENCHMARK_FUNCS)
+    funcs = {**OPTIMISER_FUNCS, **BENCHMARK_FUNCS}
+    base = {k: funcs[k](R) for k in names}
+
+    rng = np.random.default_rng(BOOTSTRAP_SEED + i)
+    boots = {k: np.zeros((B_RESAMPLES, N)) for k in names}
+    for b in range(B_RESAMPLES):
+        idx = stationary_bootstrap_idx(T, MEAN_BLOCK_LEN, rng)
+        R_b = R[idx]
+        for k in names:
+            if k == 'EW':
+                boots[k][b] = base[k]
+                continue
+            try:
+                wb = funcs[k](R_b)
+                boots[k][b] = wb if np.all(np.isfinite(wb)) else base[k]
+            except Exception:
+                boots[k][b] = base[k]
+
+    pairs = {}
+    for opt in OPTIMISER_FUNCS:
+        for bench in BENCHMARK_FUNCS:
+            w_A, w_R = base[opt], base[bench]
+            d = w_A - w_R
+            D2 = float(d @ metric_cov @ d)
+            if D2 <= 1e-16:
+                pairs[f"{opt} vs {bench}"] = dict(w_A=w_A, w_R=w_R, D2=D2,
+                                                   V_hat=0.0, S_hat=0.0, delta_r=0.0)
+                continue
+            Db = boots[opt] - boots[bench]
+            dev = Db - Db.mean(axis=0)
+            V_hat = float(np.mean(np.einsum('bi,ij,bj->b', dev, metric_cov, dev)))
+            pairs[f"{opt} vs {bench}"] = dict(
+                w_A=w_A, w_R=w_R, D2=D2, V_hat=V_hat,
+                S_hat=max(0.0, D2 - V_hat), delta_r=max(0.0, 1.0 - V_hat / D2))
+
+    # 21-day realised vol of the equal-weighted universe (annualised)
+    ew_daily = returns.loc[returns.index <= date, tickers].iloc[-21:].mean(axis=1)
+    rv21 = float(ew_daily.std(ddof=1) * np.sqrt(252))
+
+    return dict(i=i, date=date, tickers=tickers, n_assets=N, pairs=pairs, rv21=rv21)
 
 
 class BacktestEngine:
-    """
-    Run the full backtest for all strategy pairs and combining rules.
-    """
+    """Run the full backtest for all strategy pairs and combining rules."""
 
-    def __init__(self, prices: pd.DataFrame, universe_name: str = "nifty50"):
-        """
-        Parameters
-        ----------
-        prices : DataFrame
-            Daily adjusted close prices, columns = tickers, index = dates.
-            Only stocks in the current universe at each rebalancing date.
-        universe_name : str
-            For labelling.
-        """
+    def __init__(self, prices: pd.DataFrame, universe_name: str = "nifty50",
+                 vix: Optional[pd.Series] = None, n_jobs: Optional[int] = None):
         self.prices = prices
         self.universe_name = universe_name
-        self.returns = prices.pct_change().dropna(how='all')
+        from data_loader import clean_returns
+        self.returns = clean_returns(prices.pct_change(fill_method=None).dropna(how='all'))
+        self.vix = vix
+        self.n_jobs = n_jobs or max(1, (os.cpu_count() or 2) - 1)
 
-        # Monthly rebalancing dates (last trading day of each month)
         self.rebal_dates = self.returns.resample('ME').last().index
-        # Filter to dates where we have enough history
+        # resample labels are calendar month-ends; map to last trading day
+        idx = self.returns.index
+        self.rebal_dates = pd.DatetimeIndex(
+            [idx[idx <= d][-1] for d in self.rebal_dates if (idx <= d).any()])
         min_date = self.returns.index[WINDOW]
         self.rebal_dates = self.rebal_dates[self.rebal_dates >= min_date]
 
-    def _get_window(self, date: pd.Timestamp, tickers: List[str]) -> Optional[np.ndarray]:
-        """Get the trailing WINDOW days of returns for given tickers, up to date."""
-        mask = self.returns.index <= date
-        rets = self.returns.loc[mask, tickers].dropna(axis=1, how='any')
-
-        if len(rets) < WINDOW:
-            return None
-
-        R = rets.iloc[-WINDOW:].values
-        # Excess returns
-        R = R - RF_DAILY
-
-        # Check for sufficient variation
-        if np.any(R.std(axis=0) < 1e-10):
-            # Remove zero-variance columns
-            good = R.std(axis=0) >= 1e-10
-            if good.sum() < 5:
-                return None
-            R = R[:, good]
-
-        return R
-
-    def _get_universe(self, date: pd.Timestamp) -> List[str]:
-        """
-        Get the list of tickers in the universe at a given date.
-        Uses stocks that have prices available for the full window.
-        """
-        mask = self.returns.index <= date
-        rets = self.returns.loc[mask]
-        if len(rets) < WINDOW:
-            return []
-
-        window_rets = rets.iloc[-WINDOW:]
-        # Stocks with no missing data in the window
-        valid = window_rets.columns[window_rets.notna().all()].tolist()
-        # Also require non-zero variance
-        valid = [t for t in valid if window_rets[t].std() > 1e-10]
-        return valid
-
     def run(self) -> Dict:
-        """
-        Run the full backtest.
+        tasks = list(enumerate(self.rebal_dates))
+        print(f"  {len(tasks)} rebalance dates, B={B_RESAMPLES}, {self.n_jobs} workers")
+        recs = []
+        with ProcessPoolExecutor(max_workers=self.n_jobs, initializer=_init_worker,
+                                 initargs=(self.returns,)) as ex:
+            for k, rec in enumerate(ex.map(_date_task, tasks, chunksize=2)):
+                if rec is not None:
+                    recs.append(rec)
+                if (k + 1) % 24 == 0 and rec is not None:
+                    p = rec['pairs']['MinVar vs EW']
+                    print(f"  {rec['date']:%Y-%m}: N={rec['n_assets']}, "
+                          f"MinVar/EW δ_R={p['delta_r']:.3f}, D²={p['D2']:.3g}, V̂={p['V_hat']:.3g}",
+                          flush=True)
+        self.date_records = recs
 
-        Returns
-        -------
-        results : dict
-            Keyed by (optimiser_name, benchmark_name).
-            Each value is a dict of time series for each combining rule.
-        """
         all_results = {}
-
-        for opt_name, opt_func in OPTIMISER_FUNCS.items():
-            for bench_name, bench_func in BENCHMARK_FUNCS.items():
-                pair_key = f"{opt_name} vs {bench_name}"
-                print(f"\n{'='*60}")
-                print(f"  Running: {pair_key} ({self.universe_name})")
-                print(f"{'='*60}")
-
-                result = self._run_pair(opt_name, opt_func, bench_name, bench_func)
-                all_results[pair_key] = result
-
+        for pair_key in recs[0]['pairs']:
+            records = []
+            D2_hist = []
+            for rec in recs:
+                p = rec['pairs'][pair_key]
+                D2_hist.append(p['D2'])
+                delta_p = compute_gate_p(p['D2'], D2_hist[:-1], GATE_P_DELTA_MAX, GATE_P_H)
+                vix = np.nan
+                if self.vix is not None:
+                    v = self.vix.loc[:rec['date']]
+                    if len(v) and (rec['date'] - v.index[-1]).days <= 7:
+                        vix = float(v.iloc[-1])
+                records.append(dict(date=rec['date'], tickers=rec['tickers'],
+                                    n_assets=rec['n_assets'], delta_p=delta_p,
+                                    rv21=rec['rv21'], vix=vix, **p))
+            all_results[pair_key] = self._compute_returns(records)
         return all_results
 
-    def _run_pair(self, opt_name, opt_func, bench_name, bench_func) -> Dict:
-        """Run backtest for one (optimiser, benchmark) pair."""
-
-        # Storage
-        records = []
-        D2_history = []  # For Gate-P percentile
-
-        for i, date in enumerate(self.rebal_dates):
-            tickers = self._get_universe(date)
-            if len(tickers) < 10:
-                continue
-
-            R = self._get_window(date, tickers)
-            if R is None:
-                continue
-
-            N = R.shape[1]
-
-            # Compute metric matrix (Ledoit-Wolf)
-            metric_cov = compute_metric_matrix(R)
-
-            # Compute Gate-R
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                gate_r_result = compute_gate_r(
-                    R, opt_func, bench_func, metric_cov,
-                    B=B_RESAMPLES, mean_block=MEAN_BLOCK_LEN,
-                    seed=BOOTSTRAP_SEED + i,
-                )
-
-            w_A = gate_r_result['w_A']
-            w_R = gate_r_result['w_R']
-            delta_r = gate_r_result['delta_r']
-            D2 = gate_r_result['D2']
-            V_hat = gate_r_result['V_hat']
-            S_hat = gate_r_result['S_hat']
-
-            # Gate-P
-            D2_history.append(D2)
-            delta_p = compute_gate_p(D2, D2_history[:-1],
-                                     GATE_P_DELTA_MAX, GATE_P_H)
-
-            # All combining rules
-            weights = {
-                'Optimised':     w_A,
-                'Naive':         w_R,
-                'Fixed_0.5':     0.5 * w_A + 0.5 * w_R,
-                'Gate_R':        delta_r * w_A + (1 - delta_r) * w_R,
-                'Gate_P':        delta_p * w_A + (1 - delta_p) * w_R,
-            }
-
-            records.append({
-                'date': date,
-                'n_assets': N,
-                'delta_r': delta_r,
-                'delta_p': delta_p,
-                'D2': D2,
-                'V_hat': V_hat,
-                'S_hat': S_hat,
-                'tickers': tickers,
-                'weights': weights,
-            })
-
-            if (i + 1) % 12 == 0:
-                print(f"  {date.strftime('%Y-%m')}: N={N}, δ_R={delta_r:.3f}, "
-                      f"δ_P={delta_p:.3f}, D²={D2:.6f}, V̂={V_hat:.6f}")
-
-        if len(records) < 12:
-            print(f"  WARNING: Only {len(records)} months — skipping")
-            return {}
-
-        # Compute portfolio returns with daily drift and transaction costs
-        return self._compute_returns(records)
-
     def _compute_returns(self, records: List[Dict]) -> Dict:
-        """
-        Compute monthly returns for all combining rules.
-        Accounts for weight drift and transaction costs.
-        """
-        rule_names = ['Optimised', 'Naive', 'Fixed_0.5', 'Gate_R', 'Gate_P']
+        """Monthly returns for all rules with daily drift and ticker-aligned costs."""
+        # Matched-average blend uses mean δ_R over the evaluated months (hindsight)
+        avg_delta_r = float(np.mean([r['delta_r'] for r in records[:-1]]))
 
-        # Output storage
-        monthly_returns_gross = {r: [] for r in rule_names}
-        monthly_returns_net = {r: [] for r in rule_names}
-        monthly_turnover = {r: [] for r in rule_names}
-        dates = []
-        deltas_r = []
-        deltas_p = []
-        D2_series = []
-        V_hat_series = []
-        S_hat_series = []
-        n_assets = []
-
-        # Previous drifted weights (initialised to None)
-        prev_drifted = {r: None for r in rule_names}
+        out_g = {r: [] for r in RULES}
+        out_n = {r: [] for r in RULES}
+        out_to = {r: [] for r in RULES}
+        series = {k: [] for k in ['dates', 'delta_r', 'delta_p', 'D2', 'V_hat',
+                                  'S_hat', 'n_assets', 'rv21', 'vix']}
+        prev = {r: pd.Series(dtype=float) for r in RULES}
 
         for t in range(len(records) - 1):
-            rec = records[t]
-            rec_next = records[t + 1]
-            date = rec['date']
-            date_next = rec_next['date']
+            rec, rec_next = records[t], records[t + 1]
+            date, date_next = rec['date'], rec_next['date']
             tickers = rec['tickers']
-            tickers_next = rec_next['tickers']
-
-            # Daily returns between rebalancing dates
-            mask = (self.returns.index > date) & (self.returns.index <= date_next)
-            daily_rets = self.returns.loc[mask]
-
-            if len(daily_rets) == 0:
+            daily = self.returns.loc[(self.returns.index > date) &
+                                     (self.returns.index <= date_next), tickers]
+            if len(daily) == 0:
                 continue
 
-            dates.append(date_next)
-            deltas_r.append(rec['delta_r'])
-            deltas_p.append(rec['delta_p'])
-            D2_series.append(rec['D2'])
-            V_hat_series.append(rec['V_hat'])
-            S_hat_series.append(rec['S_hat'])
-            n_assets.append(rec['n_assets'])
+            series['dates'].append(date_next)
+            for k in ['delta_r', 'delta_p', 'D2', 'V_hat', 'S_hat', 'n_assets', 'rv21', 'vix']:
+                series[k].append(rec[k])
 
-            for rule in rule_names:
-                w_target = rec['weights'][rule]
+            w_A, w_R, dr, dp = rec['w_A'], rec['w_R'], rec['delta_r'], rec['delta_p']
+            targets = {
+                'Optimised': w_A,
+                'Naive': w_R,
+                'Fixed_0.5': 0.5 * w_A + 0.5 * w_R,
+                'Matched_avg': avg_delta_r * w_A + (1 - avg_delta_r) * w_R,
+                'Gate_R': dr * w_A + (1 - dr) * w_R,
+                'Gate_P': dp * w_A + (1 - dp) * w_R,
+            }
+            daily_r = np.nan_to_num(daily.values, nan=0.0)
 
-                # Map weights to current tickers
-                w = np.zeros(len(tickers))
-                for i, ticker in enumerate(tickers):
-                    w[i] = w_target[i] if i < len(w_target) else 0.0
+            for rule in RULES:
+                w = pd.Series(targets[rule], index=tickers)
+                allidx = w.index.union(prev[rule].index)
+                dw = w.reindex(allidx, fill_value=0.0) - prev[rule].reindex(allidx, fill_value=0.0)
+                buys, sells = dw.clip(lower=0).sum(), (-dw).clip(lower=0).sum()
+                out_to[rule].append(float(np.abs(dw).sum()))
+                cost = COST_BUY * buys + COST_SELL * sells
 
-                # Turnover vs drifted weights
-                if prev_drifted[rule] is not None and set(tickers) == set(prev_drifted[rule][1]):
-                    w_prev = prev_drifted[rule][0]
-                    turnover = np.sum(np.abs(w - w_prev))
-                else:
-                    turnover = np.sum(np.abs(w - np.ones(len(tickers))/len(tickers)))
-
-                monthly_turnover[rule].append(turnover)
-
-                # Transaction costs
-                delta_w = w - (prev_drifted[rule][0] if prev_drifted[rule] is not None
-                              and set(tickers) == set(prev_drifted[rule][1])
-                              else np.ones(len(tickers))/len(tickers))
-                buys = np.maximum(delta_w, 0)
-                sells = np.maximum(-delta_w, 0)
-                cost = COST_BUY * buys.sum() + COST_SELL * sells.sum()
-
-                # Monthly return with daily drift
-                # Get daily returns for these tickers
-                avail_tickers = [t for t in tickers if t in daily_rets.columns]
-                if len(avail_tickers) < len(tickers):
-                    # Handle missing tickers
-                    w_adj = np.zeros(len(avail_tickers))
-                    for i, ticker in enumerate(avail_tickers):
-                        idx = tickers.index(ticker)
-                        w_adj[i] = w[idx]
-                    if w_adj.sum() > 0:
-                        w_adj = w_adj / w_adj.sum()
-                    daily_r = daily_rets[avail_tickers].values
-                else:
-                    w_adj = w
-                    daily_r = daily_rets[tickers].values
-
-                # Simulate daily drift
-                w_current = w_adj.copy()
-                gross_return = 1.0
+                wc = w.values.copy()
+                gross = 1.0
                 for d in range(len(daily_r)):
-                    day_ret = daily_r[d]
-                    # Handle NaN
-                    day_ret = np.nan_to_num(day_ret, nan=0.0)
-                    port_ret = w_current @ day_ret
-                    gross_return *= (1 + port_ret)
-                    # Drift weights
-                    w_current = w_current * (1 + day_ret)
-                    w_sum = w_current.sum()
-                    if w_sum > 0:
-                        w_current = w_current / w_sum
-
-                monthly_ret_gross = gross_return - 1.0
-                monthly_ret_net = monthly_ret_gross - cost
-
-                monthly_returns_gross[rule].append(monthly_ret_gross)
-                monthly_returns_net[rule].append(monthly_ret_net)
-
-                # Store drifted weights for next month
-                # Map back to full ticker list for next period
-                prev_drifted[rule] = (w_current, avail_tickers if len(avail_tickers) < len(tickers) else tickers)
-
-        # Add matched-average blend (uses hindsight)
-        avg_delta_r = np.mean(deltas_r) if deltas_r else 0.5
-        # We'd need to re-run the backtest with constant delta = avg_delta_r
-        # For now, store the average and note it needs a separate run
+                    pr = wc @ daily_r[d]
+                    gross *= (1 + pr)
+                    wc = wc * (1 + daily_r[d])
+                    s = wc.sum()
+                    if s > 0:
+                        wc = wc / s
+                g = gross - 1.0
+                out_g[rule].append(g)
+                out_n[rule].append(g - cost)
+                prev[rule] = pd.Series(wc, index=tickers)
 
         return {
-            'dates': dates,
-            'returns_gross': monthly_returns_gross,
-            'returns_net': monthly_returns_net,
-            'turnover': monthly_turnover,
-            'delta_r': deltas_r,
-            'delta_p': deltas_p,
-            'D2': D2_series,
-            'V_hat': V_hat_series,
-            'S_hat': S_hat_series,
-            'n_assets': n_assets,
+            'dates': series['dates'],
+            'returns_gross': out_g,
+            'returns_net': out_n,
+            'turnover': out_to,
+            'delta_r': series['delta_r'],
+            'delta_p': series['delta_p'],
+            'D2': series['D2'],
+            'V_hat': series['V_hat'],
+            'S_hat': series['S_hat'],
+            'n_assets': series['n_assets'],
+            'rv21': series['rv21'],
+            'vix': series['vix'],
             'avg_delta_r': avg_delta_r,
         }

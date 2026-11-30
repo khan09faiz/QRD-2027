@@ -115,52 +115,30 @@ def ledoit_wolf_sharpe_test(r1: np.ndarray, r2: np.ndarray) -> dict:
 
 
 def deflated_sharpe_ratio(sr_observed: float, n_trials: int, T: int,
-                           skew: float = 0, kurt_excess: float = 0) -> float:
+                           skew: float = 0, kurt_excess: float = 0,
+                           sr_trials_std: float = None) -> float:
     """
     Bailey & López de Prado (2014) deflated Sharpe ratio.
 
-    Adjusts for multiple testing by computing the probability that
-    the observed Sharpe exceeds E[max SR] under the null.
+    DSR = Φ( (SR - SR0) sqrt(T-1) / sqrt(1 - γ3 SR + (γ4-1)/4 SR²) )
+    SR0 = sqrt(V[SR_trials]) * ((1-γ) Φ⁻¹(1 - 1/N) + γ Φ⁻¹(1 - 1/(N e)))
 
-    Parameters
-    ----------
-    sr_observed : float
-        Annualised Sharpe ratio of the best strategy.
-    n_trials : int
-        Total number of strategy configurations tried.
-    T : int
-        Number of monthly observations.
-    skew : float
-        Skewness of returns.
-    kurt_excess : float
-        Excess kurtosis of returns.
-
-    Returns
-    -------
-    dsr : float
-        Deflated Sharpe ratio (probability-adjusted).
+    All Sharpe ratios are per-period (monthly) inside the formula;
+    sr_observed and sr_trials_std are passed annualised.
+    (Corrected: the archive version omitted the sqrt(V[SR_trials]) scaling,
+    which made the hurdle ~2.2 annualised and DSR ≈ 0 for every strategy.)
     """
-    # Expected maximum SR under null (Euler-Mascheroni adjustment)
-    euler_mascheroni = 0.5772
-    e_max_sr = np.sqrt(2 * np.log(n_trials)) - (
-        (np.log(np.pi) + euler_mascheroni) / (2 * np.sqrt(2 * np.log(n_trials)))
-    )
-    # Monthly SR
-    sr_monthly = sr_observed / np.sqrt(ANNUALISE_FACTOR)
-    e_max_monthly = e_max_sr / np.sqrt(ANNUALISE_FACTOR)
-
-    # Standard error of SR estimate (Lo, 2002)
-    se_sr = np.sqrt((1 + 0.5 * sr_monthly**2 - skew * sr_monthly +
-                     (kurt_excess / 4) * sr_monthly**2) / T)
-
-    if se_sr < 1e-10:
-        return 0.0
-
-    # DSR = Prob(SR* > E[max SR | H0])
-    z = (sr_monthly - e_max_monthly) / se_sr
-    dsr = stats.norm.cdf(z)
-
-    return dsr
+    g = 0.5772156649
+    sr = sr_observed / np.sqrt(ANNUALISE_FACTOR)
+    sd = (sr_trials_std or 0.0) / np.sqrt(ANNUALISE_FACTOR)
+    if n_trials > 1:
+        sr0 = sd * ((1 - g) * stats.norm.ppf(1 - 1.0 / n_trials)
+                    + g * stats.norm.ppf(1 - 1.0 / (n_trials * np.e)))
+    else:
+        sr0 = 0.0
+    kurt = kurt_excess + 3.0
+    denom = np.sqrt(max(1e-12, 1 - skew * sr + (kurt - 1) / 4 * sr**2))
+    return float(stats.norm.cdf((sr - sr0) * np.sqrt(T - 1) / denom))
 
 
 def vol_proxy_regression(delta_series: np.ndarray,

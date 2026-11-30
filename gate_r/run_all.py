@@ -89,7 +89,8 @@ def run_backtest():
     print("  STAGE 2: EMPIRICAL BACKTEST")
     print("="*70)
 
-    from data_loader import load_nifty50, load_nifty100
+    from data_loader import load_nifty50, load_nifty100, load_india_vix
+    import pickle
     from backtest import BacktestEngine
 
     os.makedirs(RESULTS_DIR, exist_ok=True)
@@ -101,6 +102,7 @@ def run_backtest():
 
     print("\n  Loading Nifty 100 data...")
     prices_100 = load_nifty100()
+    vix = load_india_vix()
 
     all_results = {}
 
@@ -110,9 +112,12 @@ def run_backtest():
         print(f"  BACKTEST: {name.upper()}")
         print(f"{'='*60}")
 
-        engine = BacktestEngine(prices, universe_name=name)
+        engine = BacktestEngine(prices, universe_name=name, vix=vix)
         results = engine.run()
         all_results[name] = results
+        with open(os.path.join(RESULTS_DIR, f'backtest_raw_{name}.pkl'), 'wb') as f:
+            pickle.dump(results, f)
+        save_series(results, name)
 
         # Generate performance tables
         generate_tables(results, name)
@@ -127,17 +132,61 @@ def run_backtest():
     return all_results
 
 
+RULES = ['Optimised', 'Naive', 'Fixed_0.5', 'Matched_avg', 'Gate_R', 'Gate_P']
+RULE_LABELS = {
+    'Optimised': 'Optimised alone',
+    'Naive': 'Naive alone',
+    'Fixed_0.5': 'Fixed blend (δ=0.5)',
+    'Matched_avg': 'Matched-avg blend (δ=mean δ_R)',
+    'Gate_R': 'Gate-R (ratio)',
+    'Gate_P': 'Gate-P (percentile)',
+}
+
+
+def save_series(results: dict, universe: str):
+    """Save monthly net returns and gate series for every pair."""
+    ret_cols, gate_cols = {}, {}
+    for pair_key, pr in results.items():
+        if not pr:
+            continue
+        idx = pd.DatetimeIndex(pr['dates'])
+        for rule in RULES:
+            ret_cols[(pair_key, rule)] = pd.Series(pr['returns_net'][rule], index=idx)
+        for k in ['delta_r', 'delta_p', 'D2', 'V_hat', 'S_hat', 'n_assets', 'rv21', 'vix']:
+            gate_cols[(pair_key, k)] = pd.Series(pr[k], index=idx)
+    pd.DataFrame(ret_cols).to_csv(os.path.join(RESULTS_DIR, f'monthly_returns_net_{universe}.csv'))
+    pd.DataFrame(gate_cols).to_csv(os.path.join(RESULTS_DIR, f'gate_series_{universe}.csv'))
+
+
+def _ols(y, X_cols):
+    """OLS of y on [1, X_cols] with Newey-West (lag 6) SEs. Returns R², betas, t-stats."""
+    from scipy import stats as _st
+    X = np.column_stack([np.ones(len(y))] + list(X_cols))
+    mask = ~np.isnan(X).any(axis=1) & ~np.isnan(y)
+    X, y = X[mask], y[mask]
+    n, k = X.shape
+    beta = np.linalg.lstsq(X, y, rcond=None)[0]
+    e = y - X @ beta
+    R2 = 1 - (e @ e) / np.sum((y - y.mean())**2)
+    XtXi = np.linalg.inv(X.T @ X)
+    L = 6
+    S = (X * e[:, None]).T @ (X * e[:, None])
+    for l in range(1, L + 1):
+        G = (X[l:] * e[l:, None]).T @ (X[:-l] * e[:-l, None])
+        S += (1 - l / (L + 1)) * (G + G.T)
+    se = np.sqrt(np.diag(XtXi @ S @ XtXi))
+    t = beta / se
+    p = 2 * (1 - _st.t.cdf(np.abs(t), df=n - k))
+    return dict(R2=R2, beta=beta, t=t, p=p, n=n)
+
+
 def generate_tables(results: dict, universe: str):
     """Generate all result tables for one universe."""
+    from scipy import stats as _st
 
-    rules = ['Optimised', 'Naive', 'Fixed_0.5', 'Gate_R', 'Gate_P']
-    rule_labels = {
-        'Optimised': 'Optimised alone',
-        'Naive': 'Naive alone',
-        'Fixed_0.5': 'Fixed blend (δ=0.5)',
-        'Gate_R': 'Gate-R (ratio)',
-        'Gate_P': 'Gate-P (percentile)',
-    }
+    rules = RULES
+    rule_labels = RULE_LABELS
+    n_trials = sum(1 for pr in results.values() if pr) * len(rules)
 
     # Table 2/4: Main performance results
     rows = []
@@ -152,14 +201,24 @@ def generate_tables(results: dict, universe: str):
                 pair_results['returns_gross'].get(rule),
                 pair_results['turnover'].get(rule),
             )
+            r_arr = np.array(pair_results['returns_net'][rule])
             rows.append({
                 'Pair': pair_key,
                 'Rule': rule_labels.get(rule, rule),
                 **metrics,
+                '_skew': _st.skew(r_arr), '_kurt': _st.kurtosis(r_arr),
+                'N months': len(r_arr),
             })
 
     if rows:
         table_main = pd.DataFrame(rows)
+        # Deflated Sharpe: N = all strategy-rule configurations in this
+        # universe, V[SR] = their cross-sectional variance.
+        sr_sd = table_main['Sharpe'].std(ddof=1)
+        table_main['DSR'] = [
+            deflated_sharpe_ratio(r.Sharpe, n_trials, r['N months'], r._skew, r._kurt, sr_sd)
+            for _, r in table_main.iterrows()]
+        table_main = table_main.drop(columns=['_skew', '_kurt'])
         fname = f'table_main_{universe}.csv'
         table_main.to_csv(os.path.join(RESULTS_DIR, fname), index=False)
         print(f"\n  Saved {fname} ({len(rows)} rows)")
@@ -170,7 +229,7 @@ def generate_tables(results: dict, universe: str):
         if not pair_results or 'Gate_R' not in pair_results['returns_net']:
             continue
         r_gate = np.array(pair_results['returns_net']['Gate_R'])
-        for rule in ['Optimised', 'Naive', 'Fixed_0.5', 'Gate_P']:
+        for rule in ['Optimised', 'Naive', 'Fixed_0.5', 'Matched_avg', 'Gate_P']:
             if rule not in pair_results['returns_net']:
                 continue
             r_alt = np.array(pair_results['returns_net'][rule])
@@ -214,30 +273,32 @@ def generate_tables(results: dict, universe: str):
         table_delta.to_csv(os.path.join(RESULTS_DIR, fname), index=False)
         print(f"  Saved {fname}")
 
-    # Table 6: Volatility proxy regressions
-    # Need realised vol — compute from returns
+    # Table 6: Volatility proxy regressions (H3)
+    # Dependent: δ_R, δ_P, D = sqrt(D²). Regressors: 21-day realised vol of
+    # the EW universe and India VIX (from Mar 2008), alone and jointly.
+    # Newey-West (6 lags) t-stats.
     rows_vol = []
     for pair_key, pair_results in results.items():
         if not pair_results:
             continue
-        delta_r = np.array(pair_results['delta_r'])
-        delta_p = np.array(pair_results['delta_p'])
-
-        # Use D² as a proxy for realised vol (actual vol needs daily data)
-        D2 = np.array(pair_results['D2'])
-
-        reg_r = vol_proxy_regression(delta_r, np.sqrt(D2))
-        reg_p = vol_proxy_regression(delta_p, np.sqrt(D2))
-
-        rows_vol.append({
-            'Pair': pair_key,
-            'Gate-R R²': reg_r['R2'],
-            'Gate-R coef': reg_r['coef'],
-            'Gate-R p': reg_r['p_value'],
-            'Gate-P R²': reg_p['R2'],
-            'Gate-P coef': reg_p['coef'],
-            'Gate-P p': reg_p['p_value'],
-        })
+        rv = np.array(pair_results['rv21'], dtype=float)
+        vx = np.array(pair_results['vix'], dtype=float)
+        deps = {
+            'delta_R': np.array(pair_results['delta_r'], dtype=float),
+            'delta_P': np.array(pair_results['delta_p'], dtype=float),
+            'D': np.sqrt(np.array(pair_results['D2'], dtype=float)),
+        }
+        for dep_name, y in deps.items():
+            for spec, Xc in [('RV', [rv]), ('VIX', [vx]), ('RV+VIX', [rv, vx])]:
+                o = _ols(y, Xc)
+                row = {'Pair': pair_key, 'Dependent': dep_name, 'Regressors': spec,
+                       'R2': o['R2'], 'N': o['n']}
+                names = spec.split('+')
+                for j, nm in enumerate(names):
+                    row[f'coef_{nm}'] = o['beta'][j + 1]
+                    row[f't_{nm}'] = o['t'][j + 1]
+                    row[f'p_{nm}'] = o['p'][j + 1]
+                rows_vol.append(row)
 
     if rows_vol:
         table_vol = pd.DataFrame(rows_vol)
@@ -255,7 +316,7 @@ def generate_tables(results: dict, universe: str):
             mask = (dates >= start) & (dates <= end)
             if mask.sum() < 6:
                 continue
-            for rule in ['Gate_R', 'Fixed_0.5', 'Optimised']:
+            for rule in RULES:
                 r = np.array(pair_results['returns_net'][rule])
                 r_sub = r[mask]
                 if len(r_sub) < 6:
@@ -291,6 +352,8 @@ def generate_cross_universe_tables(all_results: dict):
             m_gate = compute_metrics(pair_results['returns_net'].get('Gate_R', []))
             m_fixed = compute_metrics(pair_results['returns_net'].get('Fixed_0.5', []))
             m_opt = compute_metrics(pair_results['returns_net'].get('Optimised', []))
+            m_match = compute_metrics(pair_results['returns_net'].get('Matched_avg', []))
+            m_naive = compute_metrics(pair_results['returns_net'].get('Naive', []))
 
             rows.append({
                 'Universe': universe,
@@ -298,6 +361,11 @@ def generate_cross_universe_tables(all_results: dict):
                 'Sharpe Gate-R': m_gate.get('Sharpe', np.nan),
                 'Sharpe Fixed': m_fixed.get('Sharpe', np.nan),
                 'Sharpe Optimised': m_opt.get('Sharpe', np.nan),
+                'Sharpe Naive': m_naive.get('Sharpe', np.nan),
+                'Sharpe Matched-avg': m_match.get('Sharpe', np.nan),
+                'Gate-R minus Matched-avg': m_gate.get('Sharpe', 0) - m_match.get('Sharpe', 0),
+                'Gate-R minus Naive': m_gate.get('Sharpe', 0) - m_naive.get('Sharpe', 0),
+                'Mean N': np.mean(pair_results.get('n_assets', [np.nan])),
                 'Gate-R minus Fixed': m_gate.get('Sharpe', 0) - m_fixed.get('Sharpe', 0),
                 'Gate-R minus Optimised': m_gate.get('Sharpe', 0) - m_opt.get('Sharpe', 0),
                 'Mean δ_R': np.mean(pair_results.get('delta_r', [0])),
@@ -360,7 +428,7 @@ def generate_figures(all_results: dict):
 
         # Cumulative returns
         for rule, label, lw in [('Gate_R', 'Gate-R', 2), ('Optimised', 'Optimised', 1.5),
-                                 ('Fixed_0.5', 'Fixed 0.5', 1), ('Naive', 'Naive', 1),
+                                 ('Fixed_0.5', 'Fixed 0.5', 1), ('Matched_avg', 'Matched-avg', 1), ('Naive', 'Naive', 1),
                                  ('Gate_P', 'Gate-P', 1)]:
             r = np.array(pair_results['returns_net'][rule])
             cum = np.cumprod(1 + r)
@@ -377,8 +445,8 @@ def generate_figures(all_results: dict):
         print(f"  Saved {fname}")
 
         # Figure: Heatmap of Sharpe ratios
-        rules = ['Optimised', 'Naive', 'Fixed_0.5', 'Gate_R', 'Gate_P']
-        rule_labels = ['Optimised', 'Naive', 'Fixed 0.5', 'Gate-R', 'Gate-P']
+        rules = RULES
+        rule_labels = ['Optimised', 'Naive', 'Fixed 0.5', 'Matched-avg', 'Gate-R', 'Gate-P']
 
         pairs = [k for k in results.keys() if results[k]]
         sharpe_matrix = np.zeros((len(pairs), len(rules)))
@@ -410,9 +478,21 @@ def generate_figures(all_results: dict):
         print(f"  Saved {fname}")
 
 
+def regenerate_from_pickles():
+    """Rebuild all tables/figures from saved backtest_raw_*.pkl (no re-run)."""
+    import pickle
+    all_results = {}
+    for name in ['nifty50', 'nifty100']:
+        with open(os.path.join(RESULTS_DIR, f'backtest_raw_{name}.pkl'), 'rb') as f:
+            all_results[name] = pickle.load(f)
+        generate_tables(all_results[name], name)
+    generate_cross_universe_tables(all_results)
+    generate_figures(all_results)
+
+
 def main():
     parser = argparse.ArgumentParser(description='Gate-R Backtest Pipeline')
-    parser.add_argument('--mode', choices=['monte_carlo', 'backtest', 'all'],
+    parser.add_argument('--mode', choices=['monte_carlo', 'backtest', 'all', 'tables'],
                         default='all', help='What to run')
     args = parser.parse_args()
 
@@ -424,6 +504,9 @@ def main():
 
     if args.mode in ['backtest', 'all']:
         bt_results = run_backtest()
+
+    if args.mode == 'tables':
+        regenerate_from_pickles()
 
     print("\n" + "="*70)
     print("  ALL DONE")

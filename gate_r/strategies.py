@@ -262,6 +262,81 @@ def inverse_volatility(R: np.ndarray) -> np.ndarray:
 
 
 # ═══════════════════════════════════════════════════════════════════════
+# FAST EXACT SOLVERS (added for tractable bootstrap)
+# Long-only min-variance and max-Sharpe are solved exactly via NNLS:
+#   min_{y>=0} y'Σy - 2 b'y   (b = 1 for MinVar, b = μ for MaxSharpe)
+#   = min_{y>=0} ||L'y - L^{-1} b||²  with Σ = LL'
+# and w = y / sum(y). KKT conditions coincide with the constrained
+# problems (see verification in README_RUN.md).
+# ═══════════════════════════════════════════════════════════════════════
+from scipy.optimize import nnls as _nnls
+from scipy.linalg import cholesky as _chol, solve_triangular as _solve_tri
+
+
+def _nnls_portfolio(cov, b):
+    N = cov.shape[0]
+    cov = cov + 1e-12 * np.trace(cov) / N * np.eye(N)
+    L = _chol(cov, lower=True)
+    rhs = _solve_tri(L, b, lower=True)
+    y, _ = _nnls(L.T, rhs, maxiter=50 * N)
+    if y.sum() <= 0:
+        return np.ones(N) / N
+    return y / y.sum()
+
+
+def minimum_variance(R: np.ndarray) -> np.ndarray:
+    """Long-only minimum variance (sample covariance), exact via NNLS."""
+    cov = np.cov(R, rowvar=False)
+    return _nnls_portfolio(cov, np.ones(R.shape[1]))
+
+
+def lw_minimum_variance(R: np.ndarray) -> np.ndarray:
+    """Long-only minimum variance (Ledoit-Wolf covariance), exact via NNLS."""
+    cov = LedoitWolf().fit(R).covariance_
+    return _nnls_portfolio(cov, np.ones(R.shape[1]))
+
+
+def max_sharpe(R: np.ndarray) -> np.ndarray:
+    """Long-only tangency portfolio (sample mean/cov), exact via NNLS.
+    Falls back to min-variance when all sample means are non-positive."""
+    mu = R.mean(axis=0)
+    if mu.max() <= 0:
+        return minimum_variance(R)
+    cov = np.cov(R, rowvar=False)
+    return _nnls_portfolio(cov, mu)
+
+
+def equal_risk_contribution(R: np.ndarray) -> np.ndarray:
+    """ERC via the convex formulation of Spinu (2013):
+    min_y 0.5 y'Σy - (1/N) Σ log y_i,  w = y / sum(y)."""
+    N = R.shape[1]
+    cov = np.cov(R, rowvar=False)
+    scale = np.mean(np.diag(cov))
+    C = cov / scale
+    b = np.ones(N) / N
+    y = 1.0 / np.sqrt(np.diag(C)); y = y / np.sqrt(y @ C @ y)
+    # Newton iterations with backtracking (strictly convex, fast)
+    for _ in range(100):
+        Cy = C @ y
+        g = Cy - b / y
+        if np.max(np.abs(g * y)) < 1e-10:
+            break
+        H = C + np.diag(b / y**2)
+        step = np.linalg.solve(H, g)
+        t = 1.0
+        while np.any(y - t * step <= 0):
+            t *= 0.5
+        f0 = 0.5 * y @ Cy - b @ np.log(y)
+        while True:
+            yn = y - t * step
+            if 0.5 * yn @ C @ yn - b @ np.log(yn) <= f0 - 1e-4 * t * (g @ step) or t < 1e-10:
+                break
+            t *= 0.5
+        y = yn
+    return y / y.sum()
+
+
+# ═══════════════════════════════════════════════════════════════════════
 # REGISTRY
 # ═══════════════════════════════════════════════════════════════════════
 
