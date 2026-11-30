@@ -15,7 +15,8 @@ import config as cfg  # noqa: E402
 from metrics import sharpe_ratio  # noqa: E402
 
 # Validated categorical palette (fixed order) and neutral inks.
-SERIES = {"Aggressive": "#257de0", "Robust": "#f47230", "Static": "#00b894", "Gated": "#6a4ce2"}
+SERIES = {"Aggressive": "#257de0", "Robust": "#f47230", "Static": "#00b894",
+          "Gate-P": "#9aa0a6", "Gate-R": "#6a4ce2", "Matched": "#d4a017"}
 INK, INK2, GRID, AXIS = "#191919", "#666666", "#e7e7e7", "#c2c2c2"
 SHADE = "#efefef"
 BLUE_RAMP = ["#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#2370cd", "#1757ac", "#0e3d7e"]
@@ -49,22 +50,27 @@ def _high_vol_spans(vix: pd.Series):
 
 
 def figure1(res, pair=cfg.PRIMARY_PAIR):
-    gate = res["gate"][pair].loc[cfg.OOS_START:]
+    """Top: cross- vs self-disagreement (annualised TE). Bottom: δ of Gate-R and Gate-P."""
+    gr = res["gate_r"][pair].loc[cfg.OOS_START:]
+    gp = res["gate"][pair]["delta"].reindex(gr.index)
     vix = res["robustness"]["vol_proxy"]["vol_daily"]["vix_proxy"].loc[cfg.OOS_START:]
     spans = _high_vol_spans(vix)
-    fig, axes = plt.subplots(3, 1, figsize=(8, 7), sharex=True)
-    specs = [("D", "D$_t$ (Mahalanobis, daily TE)"), ("p", "p$_t$ (percentile rank)"),
-             ("delta", "δ$_t$ (weight on aggressive)")]
-    for ax, (col, lab) in zip(axes, specs):
+    ann = lambda x: np.sqrt(x.astype(float).clip(lower=0) * 252)  # noqa: E731
+    fig, axes = plt.subplots(2, 1, figsize=(8, 6), sharex=True)
+    for ax in axes:
         for a, b in spans:
             ax.axvspan(a, b, color=SHADE, lw=0, zorder=0)
-        ax.plot(gate.index, gate[col], color=SERIES["Aggressive"], lw=1.6, zorder=2)
-        ax.set_ylabel(lab)
-    axes[1].set_ylim(0, 1)
-    axes[2].set_ylim(0, cfg.DELTA_MAX * 1.05)
-    axes[2].axhline(cfg.STATIC_DELTA, color=INK2, lw=0.8, ls="--")
-    axes[2].text(gate.index[0], cfg.STATIC_DELTA + 0.01, "static δ = 0.5", color=INK2, fontsize=8, va="bottom")
-    axes[0].set_title(f"Disagreement gate — {pair} (Nifty 50). Shaded: 21-day vol > "
+    axes[0].plot(gr.index, ann(gr["D2"]), color=SERIES["Aggressive"], lw=1.6, label="cross-disagreement √D²")
+    axes[0].plot(gr.index, ann(gr["V"]), color=SERIES["Robust"], lw=1.6, label="self-disagreement √V")
+    axes[0].set_ylabel("tracking error (ann.)")
+    axes[0].legend(loc="upper right")
+    axes[1].plot(gr.index, gr["delta"], color=SERIES["Gate-R"], lw=1.8, label="Gate-R  δ = max(0, 1 − V/D²)")
+    axes[1].plot(gp.index, gp.values, color=SERIES["Gate-P"], lw=1.2, label="Gate-P  δ = δmax(1 − pct)")
+    axes[1].axhline(cfg.STATIC_DELTA, color=INK2, lw=0.8, ls="--")
+    axes[1].set_ylim(0, 1.02)
+    axes[1].set_ylabel("δ (weight on aggressive)")
+    axes[1].legend(loc="upper right")
+    axes[0].set_title(f"Disagreement gates — {pair} (Nifty 50). Shaded: 21-day vol > "
                       f"{cfg.HIGH_VOL_THRESHOLD:.0%} ann.", loc="left")
     _save(fig, "figure1_disagreement_timeseries")
 
@@ -76,7 +82,7 @@ def figure2(res, pair=cfg.PRIMARY_PAIR):
         net = res["net"][(pair, v)]
         wealth = (1 + net).cumprod()
         wealth = pd.concat([pd.Series([1.0], index=[net.index[0] - pd.offsets.MonthEnd(1)]), wealth])
-        ax.plot(wealth.index, wealth.values, color=SERIES[v], lw=2 if v == "Gated" else 1.4,
+        ax.plot(wealth.index, wealth.values, color=SERIES[v], lw=2 if v == cfg.MAIN_VARIANT else 1.4,
                 label=f"{v} (net SR {sharpe_ratio(net):.2f})")
         ends[v] = (wealth.index[-1], np.log10(wealth.values[-1]))
     # De-collide end labels (min spacing in log10 units), then place them.
@@ -115,7 +121,7 @@ def figure3(res):
     cb = fig.colorbar(im, ax=ax, fraction=0.04)
     cb.set_label("Net Sharpe ratio (ann.)", color=INK2)
     cb.outline.set_visible(False)
-    ax.set_title("Net Sharpe ratio: 10 pairs × 4 variants", loc="left")
+    ax.set_title(f"Net Sharpe ratio: {len(pairs)} pairs × {len(cfg.VARIANTS)} variants", loc="left")
     _save(fig, "figure3_sharpe_heatmap")
 
 
