@@ -9,7 +9,7 @@ explore → plan → implement → verify → review → PR
 1. **Explore.** Start from the module map and [architecture.md](architecture.md). Grep for symbols
    instead of reading whole files. Look at DataFrames with `.shape`, `.head()` or summary statistics only.
 2. **Plan.** State the goal, what "done" means as a check, the files to touch, the tests, and the cache
-   impact. With the assistant, use `/plan <task>` or plan mode. Ask about anything that touches the maths.
+   impact (`/plan <task>`). Ask about anything that touches the maths.
 3. **Implement.** Make the smallest diff that solves the task. No drive-by refactors or reformatting.
    New constants go in `config.py`.
 4. **Verify.** Run `python -m pytest -q` (`/check`). For pipeline changes, run `/backtest-quick`
