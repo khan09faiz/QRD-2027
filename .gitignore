@@ -13,3 +13,5 @@ CLAUDE.local.md
 gate_r/data/
 gate_r/results/*.pkl
 gate_r/*.log
+results/nifty100/*.pkl
+results/nifty100/backtest.log

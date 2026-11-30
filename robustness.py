@@ -66,8 +66,10 @@ def run_alternative_distances(backtest) -> pd.DataFrame:
     return pd.DataFrame(rows).set_index("pair")
 
 
-def volatility_proxies(backtest, index_prices: pd.Series | None) -> pd.DataFrame:
-    """Month-end realised vol (63d) and VIX proxy (21d rolling std), annualised.
+def volatility_proxies(backtest, index_prices: pd.Series | None,
+                       india_vix: pd.Series | None = None) -> pd.DataFrame:
+    """Month-end realised vol (63d) and VIX proxy (21d rolling std), annualised,
+    plus India VIX in decimal units (NaN before Mar-2008 or if unavailable).
 
     Uses Nifty 50 index returns; dates before the index history begins are filled
     with the equal-weighted universe return as a proxy.
@@ -83,6 +85,11 @@ def volatility_proxies(backtest, index_prices: pd.Series | None) -> pd.DataFrame
     vix = mkt.rolling(21).std() * np.sqrt(252)
     rv = mkt.rolling(63).std() * np.sqrt(252)
     daily = pd.DataFrame({"mkt_ret": mkt, "vix_proxy": vix, "realised_vol": rv})
+    if india_vix is not None and len(india_vix) > 0:
+        # Last close on or before each date, at most 5 trading days stale; no look-ahead.
+        daily["india_vix"] = (india_vix / 100.0).reindex(daily.index, method="ffill", limit=5)
+    else:
+        daily["india_vix"] = np.nan
     return daily
 
 
@@ -104,15 +111,19 @@ def _orthogonal_gate(D: pd.Series, X: pd.DataFrame, delta_max: float, lookback: 
     return pd.Series(deltas)
 
 
-def run_volatility_proxy_test(backtest, prices=None, index_prices: pd.Series | None = None) -> dict:
+def run_volatility_proxy_test(backtest, prices=None, index_prices: pd.Series | None = None,
+                              india_vix: pd.Series | None = None) -> dict:
     """Is the gate just volatility in disguise?
 
     Regresses D_t and each gate's delta on realised vol and the VIX proxy. Theory says
     Gate-P loads on the volatility level and Gate-R (scale-free) does not.
+    A second specification replaces the VIX proxy by India VIX (columns suffixed _ivix;
+    sample starts Mar-2008).
     """
-    vol = volatility_proxies(backtest, index_prices)
-    vol_m = vol.reindex(backtest.rebal_dates)[["realised_vol", "vix_proxy"]]
+    vol = volatility_proxies(backtest, index_prices, india_vix)
+    vol_m = vol.reindex(backtest.rebal_dates)[["realised_vol", "vix_proxy", "india_vix"]]
     X_cols = ["realised_vol", "vix_proxy"]
+    X_ivix = ["realised_vol", "india_vix"]
     r2_rows, perf_rows = [], []
     for pair, a, r in backtest.pairs:
         D = backtest.disagreement_series(a.__name__, r.__name__, "tracking_error")
@@ -121,12 +132,20 @@ def run_volatility_proxy_test(backtest, prices=None, index_prices: pd.Series | N
         signals = {"D": D, "delta_gate_p": gated["delta"], "delta_gate_r": gate_r["delta"]}
         row = {"pair": pair}
         for name, y in signals.items():
-            df = pd.concat([y.rename("y"), vol_m], axis=1).loc[cfg.OOS_START:].dropna()
+            both = pd.concat([y.rename("y"), vol_m], axis=1).loc[cfg.OOS_START:]
+            df = both[["y"] + X_cols].dropna()
             ols = _ols(df["y"].values, df[X_cols].values)
             row[f"R2_{name}"] = ols["r2"]
             if name == "D":
                 row.update({"beta_realised_vol": ols["params"][1], "t_realised_vol": ols["t"][1],
                             "beta_vix_proxy": ols["params"][2], "t_vix_proxy": ols["t"][2], "n_obs": ols["n"]})
+            dfi = both[["y"] + X_ivix].dropna()
+            if len(dfi) > len(X_ivix) + 2:
+                oi = _ols(dfi["y"].values, dfi[X_ivix].values)
+                row[f"R2_{name}_ivix"] = oi["r2"]
+                if name == "D":
+                    row.update({"beta_india_vix": oi["params"][2], "t_india_vix": oi["t"][2],
+                                "n_obs_ivix": oi["n"]})
         r2_rows.append(row)
 
         vol_gate = backtest.gate_from_signal(vol_m["vix_proxy"], backtest.delta_max, backtest.lookback)
