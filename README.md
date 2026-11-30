@@ -19,6 +19,22 @@ python run_backtest.py                   # full run: downloads data, ~minutes fi
 QRD_UNIVERSE=nifty100 python run_backtest.py   # same for Nifty 100 -> results/nifty100/, figures/nifty100/
 ```
 
+## Results
+
+Evaluation runs monthly from Feb 2006 (248 months). Gate-P needs 36 months of disagreement
+history, so every comparison that includes it uses the common period, Feb 2009 – Sep 2026
+(212 months). Net Sharpe for MinVar vs EW on that period:
+
+| Universe | Aggressive | Robust | Static 0.5 | Gate-P | Gate-R | Matched |
+|---|---|---|---|---|---|---|
+| Nifty 100 | 1.146 | 0.947 | 1.079 | 1.024 | 1.144 | 1.142 |
+| Nifty 50 | 0.951 | 0.938 | 0.979 | 0.958 | 0.974 | 0.968 |
+
+Full tables: `results/table1b_common_period.csv` (Nifty 50) and `results/nifty100/table1b_common_period.csv`.
+Figures: `figures/` and `figures/nifty100/`. Monte Carlo tables A–C: `results/table[ABC]*.csv`.
+Caveats (survivorship bias, constant 6.5% risk-free rate, no point-in-time membership) are listed in
+the paper's data section.
+
 `gate_r/` holds an independent second implementation used to cross-check the main results
 (see [gate_r/README_RUN.md](gate_r/README_RUN.md)).
 
