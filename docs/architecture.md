@@ -1,6 +1,6 @@
 # Architecture
 
-Research backtest for *Disagreement-Gated Portfolio Blending* on the Nifty 50.
+Research backtest for *Disagreement-Gated Portfolio Blending* on the Nifty 50 and Nifty 100 (set `QRD_UNIVERSE=nifty100`; outputs and caches go to `nifty100/` sub-folders).
 Each month it blends an optimised ("aggressive") portfolio with a naive ("robust") one,
 `w = δ·w_A + (1-δ)·w_R`, and sets δ from how much the two portfolios disagree.
 

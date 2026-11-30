@@ -53,7 +53,7 @@ def figure1(res, pair=cfg.PRIMARY_PAIR):
     """Top: cross- vs self-disagreement (annualised TE). Bottom: δ of Gate-R and Gate-P."""
     gr = res["gate_r"][pair].loc[cfg.OOS_START:]
     gp = res["gate"][pair]["delta"].reindex(gr.index)
-    vix = res["robustness"]["vol_proxy"]["vol_daily"]["vol_21d"].loc[cfg.OOS_START:]
+    vix = res["robustness"]["vol_proxy"]["vol_daily"]["vix_proxy"].loc[cfg.OOS_START:]
     spans = _high_vol_spans(vix)
     ann = lambda x: np.sqrt(x.astype(float).clip(lower=0) * 252)  # noqa: E731
     fig, axes = plt.subplots(2, 1, figsize=(8, 6), sharex=True)

@@ -58,7 +58,7 @@ def main():
     prices = load_prices()
     index_prices = load_index()
     india_vix = load_india_vix()
-    log.info("Prices: %d days x %d tickers (%s to %s)", *prices.shape,
+    log.info("Universe %s | prices: %d days x %d tickers (%s to %s)", cfg.UNIVERSE, *prices.shape,
              prices.index.min().date(), prices.index.max().date())
 
     pairs = build_pairs()
@@ -90,7 +90,7 @@ def print_summary(res, tables, bt):
     pd.set_option("display.max_columns", 20)
     t1 = tables["table1"]
     print("\n" + "=" * 100)
-    print(f"OOS: {bt.month_index[0].date()} to {bt.month_index[-1].date()} "
+    print(f"Universe: {cfg.UNIVERSE} | OOS: {bt.month_index[0].date()} to {bt.month_index[-1].date()} "
           f"({len(bt.month_index)} months) | universe {bt.returns.shape[1]} tickers, "
           f"{int(res['n_assets'].min())}-{int(res['n_assets'].max())} eligible per month")
     print(f"Gate-R: B={cfg.BOOT_B}, block={cfg.BOOT_BLOCK}d | Gate-P: δ_max={cfg.DELTA_MAX}, H={cfg.LOOKBACK_H}m | "
@@ -123,9 +123,13 @@ def print_summary(res, tables, bt):
 
     rob = res["robustness"]
     r2 = rob["vol_proxy"]["r2"]
-    print("\nVol-proxy test — mean R² on realised vol + India VIX: "
+    print("\nVol-proxy test — mean R² on realised vol + VIX proxy: "
           f"D_t {r2['R2_D'].mean():.3f} | δ Gate-P {r2['R2_delta_gate_p'].mean():.3f} | "
           f"δ Gate-R {r2['R2_delta_gate_r'].mean():.3f}")
+    if "R2_D_ivix" in r2:
+        print("Vol-proxy test — mean R² on realised vol + India VIX: "
+              f"D_t {r2['R2_D_ivix'].mean():.3f} | δ Gate-P {r2['R2_delta_gate_p_ivix'].mean():.3f} | "
+              f"δ Gate-R {r2['R2_delta_gate_r_ivix'].mean():.3f}")
     print(rob["vol_proxy"]["performance"].round(3).to_string())
     print("\nGate-R vs analytical intensity (unconstrained GMV vs 1/N):")
     print(rob["bps_validation"]["summary"].round(4).to_string())
