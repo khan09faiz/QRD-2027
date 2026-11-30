@@ -1,22 +1,33 @@
-"""Global configuration for the disagreement-gated portfolio blending study (Nifty 50)."""
+"""Global configuration for the disagreement-gated portfolio blending study (Nifty 50 / Nifty 100)."""
+import os
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
-DATA_DIR = ROOT / "data"
-RESULTS_DIR = ROOT / "results"
-FIGURES_DIR = ROOT / "figures"
-for _d in (DATA_DIR, RESULTS_DIR, FIGURES_DIR):
-    _d.mkdir(exist_ok=True)
+# Universe is chosen by environment variable so every module sees the same value:
+#   QRD_UNIVERSE=nifty100 python run_backtest.py
+# Nifty 50 keeps the original paths; Nifty 100 writes to its own sub-folders.
+UNIVERSE = os.environ.get("QRD_UNIVERSE", "nifty50")
+assert UNIVERSE in ("nifty50", "nifty100"), f"QRD_UNIVERSE must be nifty50 or nifty100, got {UNIVERSE!r}"
+_SUB = "" if UNIVERSE == "nifty50" else UNIVERSE
 
-PRICES_CACHE = DATA_DIR / "nifty50_prices.parquet"
-INDEX_CACHE = DATA_DIR / "nifty50_index.parquet"
+ROOT = Path(__file__).resolve().parent
+DATA_DIR = ROOT / "data" / _SUB
+RESULTS_DIR = ROOT / "results" / _SUB
+FIGURES_DIR = ROOT / "figures" / _SUB
+for _d in (DATA_DIR, RESULTS_DIR, FIGURES_DIR):
+    _d.mkdir(parents=True, exist_ok=True)
+
+PRICES_CACHE = DATA_DIR / f"{UNIVERSE}_prices.parquet"
+INDEX_CACHE = ROOT / "data" / "nifty50_index.parquet"
+INDIA_VIX_CACHE = ROOT / "data" / "india_vix.parquet"
 WEIGHTS_CACHE = DATA_DIR / "weights_cache.pkl"
 BOOT_CACHE = DATA_DIR / "bootstrap_cache.pkl"
 RESULTS_PICKLE = RESULTS_DIR / "backtest_results.pkl"
 MC_RESULTS_PICKLE = RESULTS_DIR / "montecarlo_results.pkl"
 
 # ---------------------------------------------------------------------------
-# Universe: current Nifty 50 constituents (yfinance ".NS" suffix).
+# Universe: current constituents from the official NSE lists (niftyindices.com,
+# ind_nifty50list.csv / ind_niftynext50list.csv, downloaded 2026-11-30; yfinance ".NS").
+# Nifty 100 = Nifty 50 + Nifty Next 50 (checked against ind_nifty100list.csv).
 # NOTE: using *current* constituents over the full history introduces
 # survivorship bias; this is a known limitation of the design.
 # ---------------------------------------------------------------------------
@@ -30,9 +41,25 @@ NIFTY50_TICKERS = [
     "MARUTI.NS", "MAXHEALTH.NS", "NESTLEIND.NS", "NTPC.NS", "ONGC.NS",
     "POWERGRID.NS", "RELIANCE.NS", "SBILIFE.NS", "SHRIRAMFIN.NS", "SBIN.NS",
     "SUNPHARMA.NS", "TATACONSUM.NS", "TMPV.NS", "TATASTEEL.NS", "TCS.NS",
-    "TECHM.NS", "TITAN.NS", "TRENT.NS", "ULTRACEMCO.NS", "WIPRO.NS",
+    "TECHM.NS", "TITAN.NS", "TRENT.NS", "ULTRACEMCO.NS", "BSE.NS",
 ]
 assert len(NIFTY50_TICKERS) == 50
+
+NIFTY_NEXT50_TICKERS = [
+    "ABB.NS", "ADANIENSOL.NS", "ADANIGREEN.NS", "ADANIPOWER.NS", "AMBUJACEM.NS",
+    "BAJAJHLDNG.NS", "BANKBARODA.NS", "BOSCHLTD.NS", "BPCL.NS", "BRITANNIA.NS",
+    "CANBK.NS", "CGPOWER.NS", "CHOLAFIN.NS", "CUMMINSIND.NS", "DIVISLAB.NS",
+    "DLF.NS", "DMART.NS", "ENRIN.NS", "GAIL.NS", "GODREJCP.NS",
+    "HAL.NS", "HDFCAMC.NS", "HINDZINC.NS", "HYUNDAI.NS", "IDEA.NS",
+    "IOC.NS", "IRFC.NS", "JINDALSTEL.NS", "LTM.NS", "MAZDOCK.NS",
+    "MOTHERSON.NS", "MUTHOOTFIN.NS", "PFC.NS", "PIDILITIND.NS", "PNB.NS",
+    "POLYCAB.NS", "POWERINDIA.NS", "SIEMENS.NS", "SOLARINDS.NS", "TATACAP.NS",
+    "TATAPOWER.NS", "TMCV.NS", "TORNTPHARM.NS", "TVSMOTOR.NS", "UNIONBANK.NS",
+    "VAML.NS", "VBL.NS", "VEDL.NS", "WIPRO.NS", "ZYDUSLIFE.NS",
+]
+assert len(NIFTY_NEXT50_TICKERS) == 50 and not set(NIFTY_NEXT50_TICKERS) & set(NIFTY50_TICKERS)
+
+TICKERS = NIFTY50_TICKERS if UNIVERSE == "nifty50" else NIFTY50_TICKERS + NIFTY_NEXT50_TICKERS
 
 # Older Yahoo symbols used to back-fill history for renamed/demerged names.
 TICKER_ALIASES = {
@@ -40,6 +67,7 @@ TICKER_ALIASES = {
     "ETERNAL.NS": ["ZOMATO.NS"],
 }
 INDEX_TICKER = "^NSEI"
+INDIA_VIX_TICKER = "^INDIAVIX"   # Yahoo history starts Mar-2008
 
 # ---------------------------------------------------------------------------
 # Sample / estimation
@@ -50,7 +78,11 @@ OOS_START = "2008-01-01"
 
 COV_WINDOW = 252        # trading days
 REBAL_FREQ = "M"        # monthly (month-end trading day)
-MIN_OBS = 126           # minimum valid daily returns in window for eligibility
+# Minimum valid daily returns in the window for eligibility. Close to COV_WINDOW on
+# purpose: the window is trimmed to rows where every eligible name has data, so a
+# lower bound (was 126) let one recent listing shorten the window for all names
+# (T fell to ~127 in 25% of Nifty 50 months; with N ~ 100 that makes S near-singular).
+MIN_OBS = 240
 FFILL_LIMIT = 5         # forward-fill prices up to 5 days
 STALE_RUN = 10          # >= this many identical consecutive closes => stale data, blanked
 MAX_ABS_DAILY_RET = 0.40  # |r| above this treated as a data error (set to 0)
@@ -110,7 +142,7 @@ STRATEGY_LABELS = {
     "erc": "ERC",
 }
 
-CACHE_VERSION = "v2"
+CACHE_VERSION = "v3"
 
 # ---------------------------------------------------------------------------
 # Monte Carlo (paper Section 4, Appendix C): unconstrained GMV vs 1/N
