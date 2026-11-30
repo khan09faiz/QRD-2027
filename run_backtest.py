@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import pickle
+import sys
 import time
 
 import pandas as pd
@@ -17,6 +18,8 @@ from strategies import AGGRESSIVE, ROBUST
 
 
 def setup_logging():
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")   # δ, ², √ on Windows consoles
     fmt = "%(asctime)s %(levelname)s %(name)s: %(message)s"
     logging.basicConfig(level=logging.INFO, format=fmt, handlers=[
         logging.FileHandler(cfg.RESULTS_DIR / "backtest.log", mode="w"),
@@ -43,6 +46,7 @@ def save_csvs(res):
     flat(res["gross"]).to_csv(out / "monthly_returns_gross.csv", float_format="%.8f")
     flat(res["turnover"]).to_csv(out / "monthly_turnover.csv", float_format="%.8f")
     pd.concat({p: g for p, g in res["gate"].items()}, axis=1).to_csv(out / "gate_series.csv", float_format="%.8f")
+    pd.concat({p: g for p, g in res["gate_r"].items()}, axis=1).to_csv(out / "gate_r_series.csv", float_format="%.10f")
     res["n_assets"].to_csv(out / "n_assets.csv", header=["n_assets"])
 
 
@@ -66,6 +70,7 @@ def main():
         "lookback_sensitivity": robustness.run_sensitivity_lookback(bt, cfg.LOOKBACK_GRID),
         "alt_distances": robustness.run_alternative_distances(bt),
         "vol_proxy": robustness.run_volatility_proxy_test(bt, prices, index_prices),
+        "bps_validation": robustness.run_bps_validation(bt),
     }
     log.info("Robustness done (%.1fs)", time.time() - t0)
 
@@ -87,14 +92,19 @@ def print_summary(res, tables, bt):
     print(f"OOS: {bt.month_index[0].date()} to {bt.month_index[-1].date()} "
           f"({len(bt.month_index)} months) | universe {bt.returns.shape[1]} tickers, "
           f"{int(res['n_assets'].min())}-{int(res['n_assets'].max())} eligible per month")
-    print(f"δ_max={cfg.DELTA_MAX}, H={cfg.LOOKBACK_H}m, TC round-trip={cfg.TC_ROUNDTRIP:.3%}, rf={cfg.RF_ANNUAL:.1%}")
+    print(f"Gate-R: B={cfg.BOOT_B}, block={cfg.BOOT_BLOCK}d | Gate-P: δ_max={cfg.DELTA_MAX}, H={cfg.LOOKBACK_H}m | "
+          f"TC round-trip={cfg.TC_ROUNDTRIP:.3%}, rf={cfg.RF_ANNUAL:.1%}")
     print(f"Optimiser fallbacks to EW: {res['fallbacks'] or 'none'}")
     print("=" * 100)
 
-    print("\nNet Sharpe ratio by pair and variant:")
-    piv = t1.pivot(index="Pair", columns="Variant", values="Net Sharpe")[cfg.VARIANTS]
-    piv["Gated - best other"] = piv["Gated"] - piv[["Aggressive", "Robust", "Static"]].max(axis=1)
-    print(piv.round(3).to_string())
+    main = cfg.MAIN_VARIANT
+    for metric in ("Net Sharpe", "Ann. Vol"):
+        print(f"\n{metric} by pair and variant:")
+        piv = t1.pivot(index="Pair", columns="Variant", values=metric)[cfg.VARIANTS]
+        others = piv[["Aggressive", "Robust", "Static"]]
+        best = others.max(axis=1) if metric == "Net Sharpe" else others.min(axis=1)
+        piv[f"{main} - best other"] = piv[main] - best
+        print(piv.round(3).to_string())
 
     prim = t1[t1.Pair == cfg.PRIMARY_PAIR].set_index("Variant")
     print(f"\nPrimary pair ({cfg.PRIMARY_PAIR}):")
@@ -107,16 +117,22 @@ def print_summary(res, tables, bt):
         print(sig[["Pair", "Comparison", "SR Diff", "z", "p-value"]].round(3).to_string(index=False))
 
     t3 = tables["table3"]
-    print("\nDeflated Sharpe (Gated variants, 40 trials):")
-    print(t3[t3.Variant == "Gated"][["Pair", "SR (ann.)", "DSR"]].round(3).to_string(index=False))
+    print(f"\nDeflated Sharpe ({main}, {int(t3['N trials'].iloc[0])} distinct trials):")
+    print(t3[t3.Variant == main][["Pair", "SR (ann.)", "DSR"]].round(3).to_string(index=False))
 
     rob = res["robustness"]
-    print("\nVol-proxy test — R² of D_t on realised vol + VIX proxy (mean across pairs): "
-          f"{rob['vol_proxy']['r2']['R2'].mean():.3f}")
+    r2 = rob["vol_proxy"]["r2"]
+    print("\nVol-proxy test — mean R² on realised vol + VIX proxy: "
+          f"D_t {r2['R2_D'].mean():.3f} | δ Gate-P {r2['R2_delta_gate_p'].mean():.3f} | "
+          f"δ Gate-R {r2['R2_delta_gate_r'].mean():.3f}")
     print(rob["vol_proxy"]["performance"].round(3).to_string())
-    print("\nδ_max sensitivity (gated net Sharpe):")
+    print("\nGate-R vs analytical intensity (unconstrained GMV vs 1/N):")
+    print(rob["bps_validation"]["summary"].round(4).to_string())
+    print("\nMean Gate-R δ by pair:")
+    print(tables["table12"].round(3).to_string())
+    print("\nGate-P δ_max sensitivity (net Sharpe):")
     print(rob["delta_sensitivity"].round(3).to_string())
-    print("\nLookback sensitivity (gated net Sharpe):")
+    print("\nGate-P lookback sensitivity (net Sharpe):")
     print(rob["lookback_sensitivity"].round(3).to_string())
     print(f"\nResults in {cfg.RESULTS_DIR}/, figures in {cfg.FIGURES_DIR}/")
 

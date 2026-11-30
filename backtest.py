@@ -1,9 +1,10 @@
-"""Monthly-rebalanced backtest of aggressive / robust / static / disagreement-gated portfolios."""
+"""Monthly-rebalanced backtest of aggressive, robust, static and disagreement-gated portfolios."""
 from __future__ import annotations
 
 import hashlib
 import logging
 import pickle
+from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
 import pandas as pd
@@ -11,13 +12,43 @@ from sklearn.covariance import LedoitWolf
 
 import config as cfg
 from data_loader import compute_returns
-from disagreement_gate import DISTANCES, blend_weights, compute_gate
+from disagreement_gate import (DISTANCES, blend_weights, compute_gate, ratio_gate,
+                               self_disagreement, stationary_bootstrap_indices)
 
 log = logging.getLogger(__name__)
 
 
 def _label(fn) -> str:
     return cfg.STRATEGY_LABELS.get(fn.__name__, fn.__name__)
+
+
+def _valid_weights(w) -> bool:
+    return bool(np.all(np.isfinite(w)) and np.all(w >= -1e-10) and abs(w.sum() - 1) < 1e-6)
+
+
+def _bootstrap_weights(args):
+    """Worker: re-run each strategy on B stationary-bootstrap resamples of one window.
+
+    Returns (date, {strategy: B x N weights}). Module-level so it can be pickled.
+    """
+    t, window, names, B, block, seed = args
+    import strategies as strat
+    rng = np.random.default_rng([seed, int(t.strftime("%Y%m%d"))])
+    idx = stationary_bootstrap_indices(len(window), block, B, rng)
+    n = window.shape[1]
+    out = {name: np.empty((B, n)) for name in names}
+    for b in range(B):
+        wb = window.iloc[idx[b]]
+        cov = LedoitWolf().fit(wb.values).covariance_
+        for name in names:
+            try:
+                w = np.asarray(getattr(strat, name)(wb, cov), float)
+                if not _valid_weights(w):
+                    raise ValueError("invalid weights")
+            except Exception:  # noqa: BLE001
+                w = np.full(n, 1.0 / n)
+            out[name][b] = w
+    return t, out
 
 
 class Backtest:
@@ -55,6 +86,8 @@ class Backtest:
         self._prepare_weights()
         self._prepare_holding_periods()
         self._dist_cache: dict = {}
+        self._gate_r_cache: dict = {}
+        self.boot: dict | None = None   # filled lazily by _prepare_bootstrap()
 
     # ------------------------------------------------------------------ weights
     def _cache_key(self) -> str:
@@ -113,7 +146,7 @@ class Backtest:
             for name, fn in self.strategies.items():
                 try:
                     w = np.asarray(fn(window, cov), float)
-                    if not (np.all(np.isfinite(w)) and np.all(w >= -1e-10) and abs(w.sum() - 1) < 1e-6):
+                    if not _valid_weights(w):
                         raise ValueError("invalid weights")
                 except Exception as exc:  # noqa: BLE001
                     log.warning("%s failed at %s (%s); using equal weight", name, t.date(), exc)
@@ -128,6 +161,56 @@ class Backtest:
             pickle.dump({"key": key, "weights": self.weights, "covs": self.covs,
                          "rebal_dates": self.rebal_dates, "fallbacks": self.fallbacks}, f)
         log.info("Computed and cached weights for %d rebalance dates.", len(rebal_dates))
+
+    # ------------------------------------------------------------ bootstrap
+    def _prepare_bootstrap(self):
+        """Bootstrap weights of every non-constant strategy at every simulation date."""
+        if self.boot is not None:
+            return
+        key = f"{self._cache_key()}-{cfg.BOOT_B}-{cfg.BOOT_BLOCK}-{cfg.BOOT_SEED}"
+        # Local cache written only by this code (data/ is git-ignored); never load foreign pickles.
+        if self.use_cache and cfg.BOOT_CACHE.exists():
+            try:
+                with open(cfg.BOOT_CACHE, "rb") as f:
+                    blob = pickle.load(f)
+                if blob.get("key") == key:
+                    self.boot = blob["boot"]
+                    log.info("Loaded cached bootstrap weights (%d dates).", len(self.boot))
+                    return
+            except Exception as exc:  # noqa: BLE001
+                log.warning("Bootstrap cache unreadable (%s); recomputing.", exc)
+
+        names = [n for n in self.strategies if n != "equal_weight"]
+        jobs = []
+        for t in self.sim_dates:
+            _, window = self._eligible_window(t)
+            jobs.append((t, window, names, cfg.BOOT_B, cfg.BOOT_BLOCK, cfg.BOOT_SEED))
+        log.info("Bootstrapping %d strategies x %d dates x B=%d ...", len(names), len(jobs), cfg.BOOT_B)
+        with ProcessPoolExecutor(max_workers=cfg.N_JOBS) as pool:
+            self.boot = dict(pool.map(_bootstrap_weights, jobs))
+        with open(cfg.BOOT_CACHE, "wb") as f:
+            pickle.dump({"key": key, "boot": self.boot}, f)
+
+    def _boot(self, name: str, t, n: int) -> np.ndarray:
+        """B x N bootstrap weights; constant 1/N for equal weight."""
+        if name == "equal_weight":
+            return np.full((cfg.BOOT_B, n), 1.0 / n)
+        return self.boot[t][name]
+
+    def ratio_gate_series(self, agg: str, rob: str) -> pd.DataFrame:
+        """Gate-R per simulation date: D2 (cross), V (self) and delta = max(0, 1 - V/D2)."""
+        key = (agg, rob)
+        if key not in self._gate_r_cache:
+            self._prepare_bootstrap()
+            rows = {}
+            for t in self.sim_dates:
+                elig, M = self.covs[t]
+                d = self.weights[agg].loc[t, elig].values - self.weights[rob].loc[t, elig].values
+                d2 = float(d @ M @ d)
+                v = self_disagreement(self._boot(agg, t, len(elig)) - self._boot(rob, t, len(elig)), M)
+                rows[t] = {"D2": d2, "V": v, "delta": ratio_gate(d2, v)}
+            self._gate_r_cache[key] = pd.DataFrame(rows).T
+        return self._gate_r_cache[key]
 
     # ------------------------------------------------------ holding periods
     def _prepare_holding_periods(self):
@@ -176,7 +259,7 @@ class Backtest:
         }
 
     # ------------------------------------------------------------ gate
-    def disagreement_series(self, agg: str, rob: str, distance: str = "mahalanobis") -> pd.Series:
+    def disagreement_series(self, agg: str, rob: str, distance: str = "tracking_error") -> pd.Series:
         key = (agg, rob, distance)
         if key not in self._dist_cache:
             fn = DISTANCES[distance]
@@ -214,7 +297,8 @@ class Backtest:
         return pd.DataFrame(blend_weights(Wa.values, Wr.values, d), index=dates, columns=self.tickers)
 
     def run_gated(self, pair_name: str, delta_max: float | None = None, lookback: int | None = None,
-                  distance: str = "mahalanobis", delta_series: pd.Series | None = None) -> dict:
+                  distance: str = "tracking_error", delta_series: pd.Series | None = None) -> dict:
+        """Gate-P (percentile of raw disagreement), or any supplied delta series."""
         _, a, r = next(p for p in self.pairs if p[0] == pair_name)
         delta_max = self.delta_max if delta_max is None else delta_max
         lookback = self.lookback if lookback is None else lookback
@@ -229,19 +313,30 @@ class Backtest:
         res["delta"] = delta_series.reindex(self.sim_dates)
         return res
 
+    def run_gate_r(self, pair_name: str) -> dict:
+        _, a, r = next(p for p in self.pairs if p[0] == pair_name)
+        gate = self.ratio_gate_series(a.__name__, r.__name__)
+        res = self.simulate(self.blend(a.__name__, r.__name__, gate["delta"]))
+        res["gate"], res["delta"] = gate, gate["delta"]
+        return res
+
     # ------------------------------------------------------------ main
     def run_full(self) -> dict:
         out = {k: {} for k in ("net", "gross", "turnover", "daily_net", "weights")}
-        out["gate"] = {}
+        out["gate"], out["gate_r"] = {}, {}
+        const = lambda x: pd.Series(x, index=self.sim_dates)  # noqa: E731
         for pair_name, a, r in self.pairs:
             an, rn = a.__name__, r.__name__
             gate = self.gate_from_signal(self.disagreement_series(an, rn), self.delta_max, self.lookback)
-            out["gate"][pair_name] = gate
+            gate_r = self.ratio_gate_series(an, rn)
+            out["gate"][pair_name], out["gate_r"][pair_name] = gate, gate_r
             variants = {
                 "Aggressive": self.weights[an].loc[self.sim_dates],
                 "Robust": self.weights[rn].loc[self.sim_dates],
-                "Static": self.blend(an, rn, pd.Series(cfg.STATIC_DELTA, index=self.sim_dates)),
-                "Gated": self.blend(an, rn, gate["delta"]),
+                "Static": self.blend(an, rn, const(cfg.STATIC_DELTA)),
+                "Gate-P": self.blend(an, rn, gate["delta"]),
+                "Gate-R": self.blend(an, rn, gate_r["delta"]),
+                "Matched": self.blend(an, rn, const(float(gate_r["delta"].mean()))),
             }
             for v, W in variants.items():
                 sim = self.simulate(W)

@@ -5,3 +5,7 @@ __pycache__/
 data/
 results/*.pkl
 results/backtest.log
+
+# Personal assistant overrides
+CLAUDE.local.md
+.claude/settings.local.json

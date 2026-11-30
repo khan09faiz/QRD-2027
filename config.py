@@ -11,6 +11,7 @@ for _d in (DATA_DIR, RESULTS_DIR, FIGURES_DIR):
 PRICES_CACHE = DATA_DIR / "nifty50_prices.parquet"
 INDEX_CACHE = DATA_DIR / "nifty50_index.parquet"
 WEIGHTS_CACHE = DATA_DIR / "weights_cache.pkl"
+BOOT_CACHE = DATA_DIR / "bootstrap_cache.pkl"
 RESULTS_PICKLE = RESULTS_DIR / "backtest_results.pkl"
 
 # ---------------------------------------------------------------------------
@@ -54,12 +55,20 @@ STALE_RUN = 10          # >= this many identical consecutive closes => stale dat
 MAX_ABS_DAILY_RET = 0.40  # |r| above this treated as a data error (set to 0)
 
 # ---------------------------------------------------------------------------
-# Disagreement gate
+# Gate-R (main rule): bootstrap self-disagreement
+# ---------------------------------------------------------------------------
+BOOT_B = 100            # bootstrap resamples per rebalance date
+BOOT_BLOCK = 20         # mean block length (days) of the stationary bootstrap
+BOOT_SEED = 2027
+N_JOBS = None           # worker processes for the bootstrap (None = all cores)
+
+# ---------------------------------------------------------------------------
+# Gate-P (benchmark): percentile of raw disagreement
 # ---------------------------------------------------------------------------
 DELTA_MAX = 0.6
 LOOKBACK_H = 36         # months of D history for percentile rank
 MIN_GATE_HISTORY = 12   # below this many past D values, p_t = 0.5
-STATIC_DELTA = 0.5      # static Tu-Zhou style blend
+STATIC_DELTA = 0.5      # fixed 50/50 blend
 
 DELTA_MAX_GRID = [0.4, 0.5, 0.6, 0.7, 0.8]
 LOOKBACK_GRID = [12, 24, 36, 48, 60]
@@ -85,7 +94,9 @@ SUBPERIODS = {
     "2020-2026": ("2020-01-01", "2026-09-30"),
 }
 HIGH_VOL_THRESHOLD = 0.25  # annualised 21-day vol for shading in Figure 1
-VARIANTS = ["Aggressive", "Robust", "Static", "Gated"]
+# Matched = constant δ equal to Gate-R's mean δ (hindsight diagnostic, not investable).
+VARIANTS = ["Aggressive", "Robust", "Static", "Gate-P", "Gate-R", "Matched"]
+MAIN_VARIANT = "Gate-R"
 PRIMARY_PAIR = "MinVar vs EW"
 
 STRATEGY_LABELS = {
