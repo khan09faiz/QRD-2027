@@ -158,8 +158,9 @@ def run_cell(calib: dict, scenario: str, n: int, settings: dict) -> pd.DataFrame
             tr, (b, se, scale) = truths[lv], states[lv]
             R = simulate(rng_sim, b, se, mu_f, sig_f, scale, s["T"])
             d, d2, v, delta_r = gate_r(R, s["boot_b"], rng_sim)
-            hist = d2_hist[-cfg.LOOKBACK_H:] if len(d2_hist) >= cfg.MIN_GATE_HISTORY else []
-            delta_p = compute_gate(hist, d2, cfg.DELTA_MAX)  # rank of D² = rank of D
+            # Gate-P needs H past values (§5.2); rank of D² = rank of D
+            delta_p = (compute_gate(d2_hist[-cfg.LOOKBACK_H:], d2, cfg.DELTA_MAX)
+                       if len(d2_hist) >= cfg.LOOKBACK_H else np.nan)
             d2_hist.append(d2)
             deltas = {"Gate-R": delta_r, "Gate-P": delta_p, "Static": cfg.STATIC_DELTA,
                       "Aggressive": 1.0, "Robust": 0.0, "Oracle": tr["delta_star"]}
@@ -206,8 +207,11 @@ def table_a(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def table_b(df: pd.DataFrame) -> pd.DataFrame:
-    """Table B: mean loss of each rule relative to the oracle, by scenario and N."""
-    g = df.groupby(["scenario", "N"])
+    """Table B: mean loss of each rule relative to the oracle, by scenario and N.
+
+    Uses the windows where Gate-P exists, so every rule is scored on the same windows (§5.2).
+    """
+    g = df.dropna(subset=["delta_Gate-P"]).groupby(["scenario", "N"])
     oracle = g["loss_Oracle"].mean()
     out = pd.DataFrame({r: g[f"loss_{r}"].mean() / oracle for r in RULES if r != "Oracle"})
     out.insert(0, "mean delta*", g["delta_Oracle"].mean())

@@ -74,7 +74,8 @@ INDIA_VIX_TICKER = "^INDIAVIX"   # Yahoo history starts Mar-2008
 # ---------------------------------------------------------------------------
 START_DATE = "2005-01-01"
 END_DATE = "2026-09-30"
-OOS_START = "2008-01-01"
+OOS_START = START_DATE  # §5.2: evaluation starts at the first month-end with a full COV_WINDOW;
+                        # Backtest enforces the full window, so this only bounds it from below
 
 COV_WINDOW = 252        # trading days
 REBAL_FREQ = "M"        # monthly (month-end trading day)
@@ -90,7 +91,7 @@ MAX_ABS_DAILY_RET = 0.40  # |r| above this treated as a data error (set to 0)
 # ---------------------------------------------------------------------------
 # Gate-R (main rule): bootstrap self-disagreement
 # ---------------------------------------------------------------------------
-BOOT_B = 100            # bootstrap resamples per rebalance date
+BOOT_B = 200            # bootstrap resamples per rebalance date (§5.4)
 BOOT_BLOCK = 20         # mean block length (days) of the stationary bootstrap
 BOOT_SEED = 2027
 N_JOBS = None           # worker processes for the bootstrap (None = all cores)
@@ -100,7 +101,6 @@ N_JOBS = None           # worker processes for the bootstrap (None = all cores)
 # ---------------------------------------------------------------------------
 DELTA_MAX = 0.6
 LOOKBACK_H = 36         # months of D history for percentile rank
-MIN_GATE_HISTORY = 12   # below this many past D values, p_t = 0.5
 STATIC_DELTA = 0.5      # fixed 50/50 blend
 
 DELTA_MAX_GRID = [0.4, 0.5, 0.6, 0.7, 0.8]
@@ -142,7 +142,7 @@ STRATEGY_LABELS = {
     "erc": "ERC",
 }
 
-CACHE_VERSION = "v3"
+CACHE_VERSION = "v4"
 
 # ---------------------------------------------------------------------------
 # Monte Carlo (paper Section 4, Appendix C): unconstrained GMV vs 1/N

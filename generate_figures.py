@@ -76,10 +76,11 @@ def figure1(res, pair=cfg.PRIMARY_PAIR):
 
 
 def figure2(res, pair=cfg.PRIMARY_PAIR):
+    start = max(res["net"][(pair, v)].index[0] for v in cfg.VARIANTS)   # common period (§5.2)
     fig, ax = plt.subplots(figsize=(8, 4.5))
     ends = {}
     for v in cfg.VARIANTS:
-        net = res["net"][(pair, v)]
+        net = res["net"][(pair, v)].loc[start:]
         wealth = (1 + net).cumprod()
         wealth = pd.concat([pd.Series([1.0], index=[net.index[0] - pd.offsets.MonthEnd(1)]), wealth])
         ax.plot(wealth.index, wealth.values, color=SERIES[v], lw=2 if v == cfg.MAIN_VARIANT else 1.4,
@@ -96,14 +97,16 @@ def figure2(res, pair=cfg.PRIMARY_PAIR):
                     color=INK, fontsize=8, va="center", annotation_clip=False)
     ax.set_yscale("log")
     ax.set_ylabel("Growth of ₹1 (log, net of costs)")
-    ax.set_title(f"Cumulative net returns — {pair}", loc="left")
+    ax.set_title(f"Cumulative net returns — {pair}, from {start:%b %Y}", loc="left")
     ax.legend(loc="upper left")
     _save(fig, "figure2_cumulative_returns")
 
 
 def figure3(res):
     pairs = list(res["gate"].keys())
-    M = pd.DataFrame({v: [sharpe_ratio(res["net"][(p, v)]) for p in pairs] for v in cfg.VARIANTS}, index=pairs)
+    start = max(s.index[0] for s in res["net"].values())   # common period (§5.2)
+    M = pd.DataFrame({v: [sharpe_ratio(res["net"][(p, v)].loc[start:]) for p in pairs]
+                      for v in cfg.VARIANTS}, index=pairs)
     cmap = LinearSegmentedColormap.from_list("blue", BLUE_RAMP)
     fig, ax = plt.subplots(figsize=(6.5, 6))
     im = ax.imshow(M.values, cmap=cmap, aspect="auto")
@@ -121,7 +124,8 @@ def figure3(res):
     cb = fig.colorbar(im, ax=ax, fraction=0.04)
     cb.set_label("Net Sharpe ratio (ann.)", color=INK2)
     cb.outline.set_visible(False)
-    ax.set_title(f"Net Sharpe ratio: {len(pairs)} pairs × {len(cfg.VARIANTS)} variants", loc="left")
+    ax.set_title(f"Net Sharpe ratio from {start:%b %Y}: {len(pairs)} pairs × {len(cfg.VARIANTS)} variants",
+                 loc="left")
     _save(fig, "figure3_sharpe_heatmap")
 
 

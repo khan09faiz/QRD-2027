@@ -53,7 +53,10 @@ def test_small_run_obeys_propositions():
     df = mc.run(_calib(n=10), settings, n_jobs=1)
     assert len(df) == 2 * 60
     for r in mc.RULES:
-        assert df[f"delta_{r}"].between(0, 1).all()
+        assert df[f"delta_{r}"].dropna().between(0, 1).all()
+    # Gate-P exists only once H past values are available (paper §5.2)
+    assert df.loc[df.month < mc.cfg.LOOKBACK_H, "delta_Gate-P"].isna().all()
+    assert df.loc[df.month >= mc.cfg.LOOKBACK_H, "delta_Gate-P"].notna().all()
     s1 = df[df.scenario == "S1"]
     # Proposition 1: E[D²] = S + V (true metric)
     assert s1.D2_true.mean() == pytest.approx(s1.S.iloc[0] + s1.V.iloc[0], rel=0.25)

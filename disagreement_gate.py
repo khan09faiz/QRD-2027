@@ -42,12 +42,12 @@ DISTANCES = {
 
 # ------------------------------------------------------------------------ Gate-P
 def percentile_rank(history, current: float) -> float:
-    """Mid-rank percentile of `current` within `history` (in [0, 1])."""
+    """p = (1/H) Σ 1{D_{t−s} < D_t}: share of `history` strictly below `current` (§3.9)."""
     h = np.asarray(history, float)
     h = h[np.isfinite(h)]
     if h.size == 0:
         return 0.5
-    return float((np.sum(h < current) + 0.5 * np.sum(h == current)) / h.size)
+    return float(np.mean(h < current))
 
 
 def compute_gate(d_history: list, d_current: float, delta_max: float) -> float:

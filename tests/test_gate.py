@@ -27,8 +27,9 @@ def test_ratio_gate_bounds():
     assert ratio_gate(np.nan, 0.1) == 0.0
 
 
-def test_percentile_rank_midrank():
+def test_percentile_rank_strict():
     assert percentile_rank([1, 2, 3, 4], 2.5) == 0.5
+    assert percentile_rank([1, 2, 2, 3], 2) == 0.25   # ties do not count (paper §3.9)
     assert percentile_rank([], 1.0) == 0.5
 
 
@@ -86,3 +87,12 @@ def test_ratio_gate_scale_invariant():
     delta = ratio_gate(d @ S @ d, self_disagreement(d_boot, S))
     delta_scaled = ratio_gate(d @ (9 * S) @ d, self_disagreement(d_boot, 9 * S))
     assert delta == pytest.approx(delta_scaled)
+
+
+def test_gate_p_needs_full_history():
+    """Gate-P is undefined until H past D values exist (paper §5.2), then δ ∈ [0, δ_max]."""
+    from backtest import Backtest
+    sig = pd.Series(np.random.default_rng(7).random(50))
+    g = Backtest.gate_from_signal(sig, delta_max=0.6, lookback=36)
+    assert g["delta"].iloc[:36].isna().all()
+    assert g["delta"].iloc[36:].between(0, 0.6).all()

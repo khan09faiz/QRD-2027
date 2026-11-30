@@ -114,9 +114,11 @@ def clean_prices(prices: pd.DataFrame) -> pd.DataFrame:
 
 def load_prices(force_download: bool = False) -> pd.DataFrame:
     """Return cleaned daily adjusted close prices (date index, ticker columns)."""
-    if cfg.PRICES_CACHE.exists() and not force_download:
-        prices = pd.read_parquet(cfg.PRICES_CACHE)
-    else:
+    prices = pd.read_parquet(cfg.PRICES_CACHE) if cfg.PRICES_CACHE.exists() and not force_download else None
+    if prices is not None and set(prices.columns) != set(cfg.TICKERS):
+        log.warning("Price cache tickers differ from config.TICKERS; re-downloading.")
+        prices = None
+    if prices is None:
         prices = download_prices()
         if prices.empty:
             raise RuntimeError("Price download returned no data.")

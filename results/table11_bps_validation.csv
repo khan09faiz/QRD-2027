@@ -1,9 +1,9 @@
 ,value
-corr_delta_alpha,0.924962
-mean_abs_diff,0.024678
-mean_delta_gate_r,0.827173
-mean_alpha_bps,0.850790
-ann_vol_gate_r,0.151173
-ann_vol_bps,0.150901
-net_sharpe_gate_r,0.693511
-net_sharpe_bps,0.689783
+corr_delta_alpha,0.405585
+mean_abs_diff,0.053349
+mean_delta_gate_r,0.795354
+mean_alpha_bps,0.848059
+ann_vol_gate_r,0.156679
+ann_vol_bps,0.154151
+net_sharpe_gate_r,0.905545
+net_sharpe_bps,0.788929

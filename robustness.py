@@ -102,8 +102,8 @@ def _orthogonal_gate(D: pd.Series, X: pd.DataFrame, delta_max: float, lookback: 
         lo = max(0, i - lookback)
         y, x = Dv[lo: i + 1], Xv[lo: i + 1]
         ok = np.isfinite(y) & np.all(np.isfinite(x), axis=1)
-        if ok.sum() < max(cfg.MIN_GATE_HISTORY, x.shape[1] + 2) or not ok[-1]:
-            deltas[t] = delta_max * 0.5
+        if ok.sum() < max(lookback, x.shape[1] + 2) or not ok[-1]:   # same H-month rule as Gate-P
+            deltas[t] = np.nan
             continue
         beta, *_ = np.linalg.lstsq(x[ok], y[ok], rcond=None)
         e = y[ok] - x[ok] @ beta
@@ -152,12 +152,16 @@ def run_volatility_proxy_test(backtest, prices=None, index_prices: pd.Series | N
         vol_res = backtest.run_gated(pair, delta_series=vol_gate["delta"])
         orth_delta = _orthogonal_gate(D, vol_m.reindex(D.index), backtest.delta_max, backtest.lookback)
         orth_res = backtest.run_gated(pair, delta_series=orth_delta)
+        # Comparisons involving history-based gates use their common period (§5.2).
+        common = gated["net"].index.intersection(vol_res["net"].index).intersection(orth_res["net"].index)
+        sr = lambda r: sharpe_ratio(r["net"].reindex(common))  # noqa: E731
         perf_rows.append({
             "pair": pair,
-            "gate_r_net_sharpe": sharpe_ratio(gate_r["net"]),
-            "gate_p_net_sharpe": sharpe_ratio(gated["net"]),
-            "volatility_gate_net_sharpe": sharpe_ratio(vol_res["net"]),
-            "orthogonalised_gate_p_net_sharpe": sharpe_ratio(orth_res["net"]),
+            "months": len(common),
+            "gate_r_net_sharpe": sr(gate_r),
+            "gate_p_net_sharpe": sr(gated),
+            "volatility_gate_net_sharpe": sr(vol_res),
+            "orthogonalised_gate_p_net_sharpe": sr(orth_res),
             "corr_delta_gate_p_vs_vol_gate": float(gated["delta"].corr(vol_res["delta"])),
             "corr_delta_gate_r_vs_vol_gate": float(gate_r["delta"].corr(vol_res["delta"])),
         })

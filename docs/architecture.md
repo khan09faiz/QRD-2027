@@ -67,14 +67,16 @@ flowchart LR
 
 For each rebalance date *t*, using only data dated ≤ *t*:
 
-1. Estimation window → returns `R`, Ledoit–Wolf covariance `M`.
-2. `w_A = aggressive(R, M)`, `w_R = robust(R, M)` (`strategies.py`). Weights are cached.
+1. Estimation window → returns `R` (first date: first month-end with a full 252-day window, paper §5.2).
+   Ledoit–Wolf covariance `M` is the metric; the sample covariance `S` feeds the optimisers (§5.4).
+2. `w_A = aggressive(R, S)`, `w_R = robust(R, S)` (`strategies.py`; LW-MinVar fits its own LW). Weights are cached.
 3. Active bet `d = w_A − w_R`; cross-disagreement `D² = d'Md`.
 4. Bootstrap the window B times and recompute `d_b`, giving self-disagreement
    `V = mean (d_b − d̄)' M (d_b − d̄)`. Results are cached.
 5. Gate:
    - **Gate-R** (main): `δ = max(0, 1 − V/D²)`
-   - **Gate-P** (benchmark): `δ = δ_max·(1 − pct_rank(D))` over the last H months
+   - **Gate-P** (benchmark): `δ = δ_max·(1 − p)`, p = share of the last H months with D below today's.
+     Undefined until H past values exist, so every comparison with Gate-P uses the common period (§5.2)
 6. Blend, then simulate drift-aware holding returns over the month with transaction costs.
 
 ## Modules

@@ -9,6 +9,7 @@ from concurrent.futures import ProcessPoolExecutor
 import numpy as np
 import pandas as pd
 from sklearn.covariance import LedoitWolf
+from threadpoolctl import threadpool_limits
 
 import config as cfg
 from data_loader import compute_returns
@@ -33,13 +34,14 @@ def _bootstrap_weights(args):
     """
     t, window, names, B, block, seed = args
     import strategies as strat
+    threadpool_limits(limits=1)   # small solves: multithreaded BLAS is far slower; parallel across dates
     rng = np.random.default_rng([seed, int(t.strftime("%Y%m%d"))])
     idx = stationary_bootstrap_indices(len(window), block, B, rng)
     n = window.shape[1]
     out = {name: np.empty((B, n)) for name in names}
     for b in range(B):
         wb = window.iloc[idx[b]]
-        cov = LedoitWolf().fit(wb.values).covariance_
+        cov = np.cov(wb.values, rowvar=False)   # optimisers use the sample covariance (§5.4)
         for name in names:
             try:
                 w = np.asarray(getattr(strat, name)(wb, cov), float)
@@ -136,16 +138,20 @@ class Backtest:
         strat.FALLBACK_COUNTS.clear()
         rows = {name: {} for name in self.strategies}
         rebal_dates = []
+        first_full = self.returns.index[cfg.COV_WINDOW - 1]   # §5.2: first full window
         for t in self.month_ends:
+            if t < first_full:
+                continue
             elig, window = self._eligible_window(t)
             if elig is None:
                 continue
-            cov = LedoitWolf().fit(window.values).covariance_
-            self.covs[t] = (elig, cov)
+            metric = LedoitWolf().fit(window.values).covariance_   # metric M for D² and V (§3.7)
+            sample_cov = np.cov(window.values, rowvar=False)     # optimisers' input (§5.4)
+            self.covs[t] = (elig, metric)
             rebal_dates.append(t)
             for name, fn in self.strategies.items():
                 try:
-                    w = np.asarray(fn(window, cov), float)
+                    w = np.asarray(fn(window, sample_cov), float)
                     if not _valid_weights(w):
                         raise ValueError("invalid weights")
                 except Exception as exc:  # noqa: BLE001
@@ -230,10 +236,14 @@ class Backtest:
     # ------------------------------------------------------------ simulate
     def simulate(self, weights: pd.DataFrame) -> dict:
         """Buy-and-hold within month, rebalance at month-end; costs on turnover."""
-        W = weights.reindex(index=self.sim_dates, columns=self.tickers).fillna(0.0).values
-        gross, net, turn, daily = [], [], [], []
+        W = weights.reindex(index=self.sim_dates, columns=self.tickers)
+        live = W.notna().all(axis=1).values   # rules needing history (Gate-P) start later
+        W = W.fillna(0.0).values
+        gross, net, turn, daily, months = [], [], [], [], []
         prev_drift = None
         for k, (t, t_next, days, R) in enumerate(self.holding):
+            if not live[k]:
+                continue
             w = W[k]
             # Initial portfolio set-up is excluded from turnover.
             to = 0.0 if prev_drift is None else float(np.abs(w - prev_drift).sum())
@@ -249,13 +259,14 @@ class Backtest:
             net.append((1 + g) * (1 - tc) - 1)
             turn.append(to)
             daily.append(pd.Series(d_net, index=days))
-        idx = self.month_index
+            months.append(t_next)
+        idx = pd.DatetimeIndex(months)
         return {
             "gross": pd.Series(gross, index=idx),
             "net": pd.Series(net, index=idx),
             "turnover": pd.Series(turn, index=idx),
             "daily_net": pd.concat(daily),
-            "weights": pd.DataFrame(W, index=pd.DatetimeIndex(self.sim_dates), columns=self.tickers),
+            "weights": pd.DataFrame(W[live], index=pd.DatetimeIndex(self.sim_dates)[live], columns=self.tickers),
         }
 
     # ------------------------------------------------------------ gate
@@ -281,9 +292,9 @@ class Backtest:
         for i in range(len(vals)):
             hist = vals[max(0, i - lookback): i]
             hist = hist[np.isfinite(hist)]
-            if len(hist) < min(cfg.MIN_GATE_HISTORY, lookback) or not np.isfinite(vals[i]):
-                p.append(0.5)
-                delta.append(delta_max * 0.5)
+            if len(hist) < lookback or not np.isfinite(vals[i]):   # Gate-P needs H past values (§5.2)
+                p.append(np.nan)
+                delta.append(np.nan)
             else:
                 p.append(percentile_rank(hist, vals[i]))
                 delta.append(compute_gate(list(hist), vals[i], delta_max))
