@@ -18,6 +18,8 @@ python -m pytest -q                      # unit tests, synthetic data, ~15 s
 python run_backtest.py                   # full run: downloads data, ~minutes first time, then cached
 ```
 
+For the Monte Carlo study (paper §4), run `python montecarlo.py`, which writes Tables A–C to `results/`.
+
 Outputs: tables in `results/`, figures in `figures/`. To rebuild them from the saved pickle without
 re-running the backtest, use `python generate_tables.py` and `python generate_figures.py`.
 
