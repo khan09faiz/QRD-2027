@@ -44,3 +44,16 @@ def test_india_vix_aligned_without_lookahead():
     # Day 1 has no VIX print: it must carry day 0's value (decimal units), never day 2's.
     assert out["india_vix"].iloc[1] == vix.iloc[0] / 100
     assert out["india_vix"].iloc[2] == vix.iloc[1] / 100
+
+
+def test_price_cache_refreshed_when_tickers_change(tmp_path, monkeypatch):
+    import data_loader
+    dates = pd.bdate_range("2020-01-01", periods=5)
+    stale = pd.DataFrame(1.0, index=dates, columns=["OLD.NS"])
+    fresh = pd.DataFrame(1.0, index=dates, columns=cfg.TICKERS)
+    monkeypatch.setattr(cfg, "PRICES_CACHE", tmp_path / "prices.parquet")
+    monkeypatch.setattr(cfg, "START_DATE", "2020-01-01")
+    stale.to_parquet(cfg.PRICES_CACHE)
+    monkeypatch.setattr(data_loader, "download_prices", lambda: fresh)
+    monkeypatch.setattr(data_loader, "clean_prices", lambda p: p)
+    assert list(data_loader.load_prices().columns) == list(cfg.TICKERS)
