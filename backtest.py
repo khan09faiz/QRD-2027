@@ -5,6 +5,7 @@ import hashlib
 import logging
 import pickle
 from concurrent.futures import ProcessPoolExecutor
+from typing import Callable
 
 import numpy as np
 import pandas as pd
@@ -27,7 +28,7 @@ def _valid_weights(w) -> bool:
     return bool(np.all(np.isfinite(w)) and np.all(w >= -1e-10) and abs(w.sum() - 1) < 1e-6)
 
 
-def _bootstrap_weights(args):
+def _bootstrap_weights(args: tuple) -> tuple[pd.Timestamp, dict[str, np.ndarray]]:
     """Worker: re-run each strategy on B stationary-bootstrap resamples of one window.
 
     Returns (date, {strategy: B x N weights}). Module-level so it can be pickled.
@@ -65,8 +66,9 @@ class Backtest:
     following month. Monthly returns are compounded from daily portfolio returns.
     """
 
-    def __init__(self, prices: pd.DataFrame, pairs, use_cache: bool = True,
-                 delta_max: float = cfg.DELTA_MAX, lookback: int = cfg.LOOKBACK_H):
+    def __init__(self, prices: pd.DataFrame, pairs: list[tuple[str, Callable, Callable]],
+                 use_cache: bool = True, delta_max: float = cfg.DELTA_MAX,
+                 lookback: int = cfg.LOOKBACK_H) -> None:
         self.prices = prices.loc[cfg.START_DATE: cfg.END_DATE]
         self.returns = compute_returns(self.prices)
         self.tickers = list(self.returns.columns)
@@ -103,7 +105,7 @@ class Backtest:
         h.update(f"{cfg.COV_WINDOW}-{cfg.MIN_OBS}-{cfg.RF_ANNUAL}".encode())
         return h.hexdigest()
 
-    def _eligible_window(self, t: pd.Timestamp):
+    def _eligible_window(self, t: pd.Timestamp) -> tuple[list[str] | None, pd.DataFrame | None]:
         loc = self.returns.index.get_loc(t)
         window = self.returns.iloc[max(0, loc - cfg.COV_WINDOW + 1): loc + 1]
         price_t = self.prices.loc[t]
@@ -119,7 +121,7 @@ class Backtest:
             w = window[elig].fillna(0.0)
         return elig, w
 
-    def _prepare_weights(self):
+    def _prepare_weights(self) -> None:
         key = self._cache_key()
         if self.use_cache and cfg.WEIGHTS_CACHE.exists():
             try:
@@ -169,7 +171,7 @@ class Backtest:
         log.info("Computed and cached weights for %d rebalance dates.", len(rebal_dates))
 
     # ------------------------------------------------------------ bootstrap
-    def _prepare_bootstrap(self):
+    def _prepare_bootstrap(self) -> None:
         """Bootstrap weights of every non-constant strategy at every simulation date."""
         if self.boot is not None:
             return
@@ -219,7 +221,7 @@ class Backtest:
         return self._gate_r_cache[key]
 
     # ------------------------------------------------------ holding periods
-    def _prepare_holding_periods(self):
+    def _prepare_holding_periods(self) -> None:
         oos = pd.Timestamp(cfg.OOS_START)
         pre = [d for d in self.rebal_dates if d < oos]
         post = [d for d in self.rebal_dates if d >= oos]
@@ -265,7 +267,7 @@ class Backtest:
             "gross": pd.Series(gross, index=idx),
             "net": pd.Series(net, index=idx),
             "turnover": pd.Series(turn, index=idx),
-            "daily_net": pd.concat(daily),
+            "daily_net": pd.concat(daily) if daily else pd.Series(dtype=float, index=pd.DatetimeIndex([])),
             "weights": pd.DataFrame(W[live], index=pd.DatetimeIndex(self.sim_dates)[live], columns=self.tickers),
         }
 

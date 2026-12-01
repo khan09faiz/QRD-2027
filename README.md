@@ -38,10 +38,28 @@ the paper's data section.
 `gate_r/` holds an independent second implementation used to cross-check the main results
 (see [gate_r/README_RUN.md](gate_r/README_RUN.md)).
 
-For the Monte Carlo study (paper §4), run `python montecarlo.py`, which writes Tables A–C to `results/`.
+## Reproducing the results
 
-Outputs: tables in `results/`, figures in `figures/`. To rebuild them from the saved pickle without
-re-running the backtest, use `python generate_tables.py` and `python generate_figures.py`.
+```bash
+pip install -r requirements.txt
+python run_backtest.py                         # Nifty 50, ~25 min on 8 cores
+QRD_UNIVERSE=nifty100 python run_backtest.py   # Nifty 100, ~75 min
+python montecarlo.py                           # paper §4, ~12 h at MC_PATHS=500 (config.py)
+pytest tests/                                  # unit + integration tests, synthetic data, ~20 s
+```
+
+First run downloads prices from Yahoo into `data/` (git-ignored) and caches weights and
+bootstrap resamples; delete the cache only when its inputs change (see [docs/architecture.md](docs/architecture.md)).
+
+Outputs: tables in `results/` (`results/nifty100/` for the second universe), figures in
+`figures/` (`figures/nifty100/`), Monte Carlo tables A–C in `results/`. To rebuild tables and
+figures from the saved pickle without re-running the backtest or Monte Carlo:
+```bash
+python generate_tables.py
+QRD_UNIVERSE=nifty100 python generate_tables.py
+python generate_figures.py
+QRD_UNIVERSE=nifty100 python generate_figures.py
+```
 
 ## Repository layout
 

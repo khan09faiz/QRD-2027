@@ -29,13 +29,13 @@ plt.rcParams.update({
 })
 
 
-def _save(fig, name):
+def _save(fig: plt.Figure, name: str) -> None:
     for ext in ("pdf", "png"):
         fig.savefig(cfg.FIGURES_DIR / f"{name}.{ext}", dpi=200, bbox_inches="tight")
     plt.close(fig)
 
 
-def _high_vol_spans(vix: pd.Series):
+def _high_vol_spans(vix: pd.Series) -> list[tuple[pd.Timestamp, pd.Timestamp]]:
     flag = (vix > cfg.HIGH_VOL_THRESHOLD).astype(int)
     spans, start = [], None
     for t, f in flag.items():
@@ -49,7 +49,7 @@ def _high_vol_spans(vix: pd.Series):
     return spans
 
 
-def figure1(res, pair=cfg.PRIMARY_PAIR):
+def figure1(res: dict, pair: str = cfg.PRIMARY_PAIR) -> None:
     """Top: cross- vs self-disagreement (annualised TE). Bottom: δ of Gate-R and Gate-P."""
     gr = res["gate_r"][pair].loc[cfg.OOS_START:]
     gp = res["gate"][pair]["delta"].reindex(gr.index)
@@ -75,7 +75,7 @@ def figure1(res, pair=cfg.PRIMARY_PAIR):
     _save(fig, "figure1_disagreement_timeseries")
 
 
-def figure2(res, pair=cfg.PRIMARY_PAIR):
+def figure2(res: dict, pair: str = cfg.PRIMARY_PAIR) -> None:
     start = max(res["net"][(pair, v)].index[0] for v in cfg.VARIANTS)   # common period (§5.2)
     fig, ax = plt.subplots(figsize=(8, 4.5))
     ends = {}
@@ -102,7 +102,7 @@ def figure2(res, pair=cfg.PRIMARY_PAIR):
     _save(fig, "figure2_cumulative_returns")
 
 
-def figure3(res):
+def figure3(res: dict) -> None:
     pairs = list(res["gate"].keys())
     start = max(s.index[0] for s in res["net"].values())   # common period (§5.2)
     M = pd.DataFrame({v: [sharpe_ratio(res["net"][(p, v)].loc[start:]) for p in pairs]
@@ -129,13 +129,42 @@ def figure3(res):
     _save(fig, "figure3_sharpe_heatmap")
 
 
-def main(res: dict | None = None):
+def figure_delta_distribution(res: dict) -> None:
+    """Histogram of Gate-R delta pooled across all pairs, this universe; a second
+    panel adds the other universe's own backtest_results.pkl if it already exists
+    (never triggers a rerun)."""
+    own = pd.concat([g["delta"] for g in res["gate_r"].values()]).dropna()
+    other_label = "nifty100" if cfg.UNIVERSE == "nifty50" else "nifty50"
+    other_sub = other_label if other_label == "nifty100" else ""   # mirrors config.py's _SUB
+    other_pickle = cfg.ROOT / "results" / other_sub / "backtest_results.pkl"
+    other = None
+    if other_pickle.exists():
+        with open(other_pickle, "rb") as f:
+            other_res = pickle.load(f)
+        other = pd.concat([g["delta"] for g in other_res["gate_r"].values()]).dropna()
+
+    n_panels = 2 if other is not None else 1
+    fig, axes = plt.subplots(1, n_panels, figsize=(5.5 * n_panels, 4), sharey=True)
+    axes = np.atleast_1d(axes)
+    for ax, vals, label in zip(axes, [own, other], [cfg.UNIVERSE, other_label]):
+        if vals is None:
+            continue
+        ax.hist(vals.values, bins=30, range=(0, 1), color=SERIES["Gate-R"], alpha=0.85,
+               edgecolor="white", linewidth=0.3)
+        ax.set_xlabel("Gate-R δ (weight on aggressive)")
+        ax.set_title(f"{label}: {len(vals)} pair-months, mean {vals.mean():.2f}", loc="left")
+    axes[0].set_ylabel("Count")
+    _save(fig, "figure7_delta_hist")
+
+
+def main(res: dict | None = None) -> None:
     if res is None:
         with open(cfg.RESULTS_PICKLE, "rb") as f:
             res = pickle.load(f)
     figure1(res)
     figure2(res)
     figure3(res)
+    figure_delta_distribution(res)
 
 
 if __name__ == "__main__":
