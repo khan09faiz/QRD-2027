@@ -7,10 +7,11 @@ import numpy as np
 import pandas as pd
 
 import config as cfg
+from backtest import Backtest
 from data_loader import compute_returns
 from disagreement_gate import (percentile_rank, ratio_gate, self_disagreement,
                                stationary_bootstrap_indices)
-from metrics import annualised_vol, sharpe_ratio
+from metrics import annualised_vol, net_returns, sharpe_ratio
 
 log = logging.getLogger(__name__)
 
@@ -28,7 +29,7 @@ def _ols(y: np.ndarray, X: np.ndarray) -> dict:
     return {"params": beta, "t": beta / se, "r2": r2, "adj_r2": 1 - (1 - r2) * (n - 1) / (n - k), "n": n}
 
 
-def run_sensitivity_delta_max(backtest, grid=cfg.DELTA_MAX_GRID) -> pd.DataFrame:
+def run_sensitivity_delta_max(backtest: Backtest, grid: list[float] = cfg.DELTA_MAX_GRID) -> pd.DataFrame:
     """Gate-P: net Sharpe for each pair × δ_max."""
     out = {}
     for pair, _, _ in backtest.pairs:
@@ -38,7 +39,7 @@ def run_sensitivity_delta_max(backtest, grid=cfg.DELTA_MAX_GRID) -> pd.DataFrame
     return df
 
 
-def run_sensitivity_lookback(backtest, grid=cfg.LOOKBACK_GRID) -> pd.DataFrame:
+def run_sensitivity_lookback(backtest: Backtest, grid: list[int] = cfg.LOOKBACK_GRID) -> pd.DataFrame:
     """Gate-P: net Sharpe for each pair × lookback H (months)."""
     out = {}
     for pair, _, _ in backtest.pairs:
@@ -48,7 +49,7 @@ def run_sensitivity_lookback(backtest, grid=cfg.LOOKBACK_GRID) -> pd.DataFrame:
     return df
 
 
-def run_alternative_distances(backtest) -> pd.DataFrame:
+def run_alternative_distances(backtest: Backtest) -> pd.DataFrame:
     """Net Sharpe and mean δ of the gated strategy under each distance; plus rank
     correlation of each distance's D_t with the Mahalanobis D_t."""
     rows = []
@@ -66,7 +67,7 @@ def run_alternative_distances(backtest) -> pd.DataFrame:
     return pd.DataFrame(rows).set_index("pair")
 
 
-def volatility_proxies(backtest, index_prices: pd.Series | None,
+def volatility_proxies(backtest: Backtest, index_prices: pd.Series | None,
                        india_vix: pd.Series | None = None) -> pd.DataFrame:
     """Month-end realised vol (63d) and VIX proxy (21d rolling std), annualised,
     plus India VIX in decimal units (NaN before Mar-2008 or if unavailable).
@@ -111,19 +112,19 @@ def _orthogonal_gate(D: pd.Series, X: pd.DataFrame, delta_max: float, lookback: 
     return pd.Series(deltas)
 
 
-def run_volatility_proxy_test(backtest, prices=None, index_prices: pd.Series | None = None,
+def run_volatility_proxy_test(backtest: Backtest, prices: pd.DataFrame | None = None, index_prices: pd.Series | None = None,
                               india_vix: pd.Series | None = None) -> dict:
     """Is the gate just volatility in disguise?
 
-    Regresses D_t and each gate's delta on realised vol and the VIX proxy. Theory says
-    Gate-P loads on the volatility level and Gate-R (scale-free) does not.
-    A second specification replaces the VIX proxy by India VIX (columns suffixed _ivix;
-    sample starts Mar-2008).
+    Regresses D_t and each gate's delta on realised vol and India VIX (main specification;
+    sample starts Mar-2008, when India VIX begins). Theory says Gate-P loads on the
+    volatility level and Gate-R (scale-free) does not. A robustness specification replaces
+    India VIX by the 21-day VIX proxy (columns suffixed _proxy).
     """
     vol = volatility_proxies(backtest, index_prices, india_vix)
     vol_m = vol.reindex(backtest.rebal_dates)[["realised_vol", "vix_proxy", "india_vix"]]
-    X_cols = ["realised_vol", "vix_proxy"]
-    X_ivix = ["realised_vol", "india_vix"]
+    X_cols = ["realised_vol", "india_vix"]        # main specification
+    X_proxy = ["realised_vol", "vix_proxy"]       # robustness: volatility proxy
     r2_rows, perf_rows = [], []
     for pair, a, r in backtest.pairs:
         D = backtest.disagreement_series(a.__name__, r.__name__, "tracking_error")
@@ -138,14 +139,14 @@ def run_volatility_proxy_test(backtest, prices=None, index_prices: pd.Series | N
             row[f"R2_{name}"] = ols["r2"]
             if name == "D":
                 row.update({"beta_realised_vol": ols["params"][1], "t_realised_vol": ols["t"][1],
-                            "beta_vix_proxy": ols["params"][2], "t_vix_proxy": ols["t"][2], "n_obs": ols["n"]})
-            dfi = both[["y"] + X_ivix].dropna()
-            if len(dfi) > len(X_ivix) + 2:
-                oi = _ols(dfi["y"].values, dfi[X_ivix].values)
-                row[f"R2_{name}_ivix"] = oi["r2"]
+                            "beta_india_vix": ols["params"][2], "t_india_vix": ols["t"][2], "n_obs": ols["n"]})
+            dfp = both[["y"] + X_proxy].dropna()
+            if len(dfp) > len(X_proxy) + 2:
+                op = _ols(dfp["y"].values, dfp[X_proxy].values)
+                row[f"R2_{name}_proxy"] = op["r2"]
                 if name == "D":
-                    row.update({"beta_india_vix": oi["params"][2], "t_india_vix": oi["t"][2],
-                                "n_obs_ivix": oi["n"]})
+                    row.update({"beta_vix_proxy": op["params"][2], "t_vix_proxy": op["t"][2],
+                                "n_obs_proxy": op["n"]})
         r2_rows.append(row)
 
         vol_gate = backtest.gate_from_signal(vol_m["vix_proxy"], backtest.delta_max, backtest.lookback)
@@ -172,6 +173,22 @@ def run_volatility_proxy_test(backtest, prices=None, index_prices: pd.Series | N
     }
 
 
+def cost_sensitivity(res: dict, cost_grid: tuple[float, ...] = (0.0, cfg.TC_ROUNDTRIP, 0.005)
+                     ) -> pd.DataFrame:
+    """Net Sharpe of every (pair, variant) under alternative round-trip cost assumptions,
+    recomputed from the already-simulated gross returns and turnover (no re-run of the
+    backtest)."""
+    rows = []
+    for (pair, variant), gross in res["gross"].items():
+        turnover = res["turnover"][(pair, variant)]
+        row = {"Pair": pair, "Variant": variant}
+        for tc in cost_grid:
+            nr = net_returns(gross, turnover, tc_roundtrip=tc)
+            row[f"Net Sharpe (TC={tc:.3%})"] = sharpe_ratio(nr)
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
 # ---------------------------------------------------------------------------
 # H1: Gate-R vs the analytical shrinkage intensity (unconstrained GMV vs 1/N)
 # ---------------------------------------------------------------------------
@@ -195,7 +212,7 @@ def bps_alpha(R: np.ndarray) -> float:
     return float(np.clip((1 - c) * r_b / (c + (1 - c) * r_b), 0.0, 1.0))
 
 
-def run_bps_validation(backtest) -> dict:
+def run_bps_validation(backtest: Backtest) -> dict:
     """Compare Gate-R's delta with the analytical intensity on the same unconstrained GMV."""
     rows, w_r, w_b = {}, {}, {}
     for t in backtest.sim_dates:

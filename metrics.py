@@ -13,33 +13,33 @@ def _arr(x) -> np.ndarray:
     return a[np.isfinite(a)]
 
 
-def annualised_return(monthly_returns) -> float:
+def annualised_return(monthly_returns: pd.Series | np.ndarray) -> float:
     r = _arr(monthly_returns)
     return float(np.prod(1 + r) ** (12 / len(r)) - 1) if len(r) else np.nan
 
 
-def annualised_vol(monthly_returns) -> float:
+def annualised_vol(monthly_returns: pd.Series | np.ndarray) -> float:
     return float(np.std(_arr(monthly_returns), ddof=1) * np.sqrt(12))
 
 
-def sharpe_ratio(monthly_returns, rf_monthly: float = cfg.RF_MONTHLY) -> float:
+def sharpe_ratio(monthly_returns: pd.Series | np.ndarray, rf_monthly: float = cfg.RF_MONTHLY) -> float:
     ex = _arr(monthly_returns) - rf_monthly
     sd = np.std(ex, ddof=1)
     return float(ex.mean() / sd * np.sqrt(12)) if sd > 0 else np.nan
 
 
-def max_drawdown(monthly_returns) -> float:
+def max_drawdown(monthly_returns: pd.Series | np.ndarray) -> float:
     wealth = np.cumprod(1 + _arr(monthly_returns))
     peak = np.maximum.accumulate(np.concatenate([[1.0], wealth]))[1:]
     return float(np.min(wealth / peak - 1))
 
 
-def calmar_ratio(monthly_returns) -> float:
+def calmar_ratio(monthly_returns: pd.Series | np.ndarray) -> float:
     mdd = max_drawdown(monthly_returns)
     return float(annualised_return(monthly_returns) / abs(mdd)) if mdd < 0 else np.nan
 
 
-def avg_monthly_turnover(weights_history) -> float:
+def avg_monthly_turnover(weights_history: pd.Series | pd.DataFrame) -> float:
     """Mean one-way turnover Σ|Δw|.
 
     Accepts either a Series of realised (drift-adjusted) turnover, or a DataFrame of
@@ -51,13 +51,15 @@ def avg_monthly_turnover(weights_history) -> float:
     return float(W.diff().abs().sum(axis=1).iloc[1:].mean())
 
 
-def net_returns(monthly_returns, turnover, tc_roundtrip: float = cfg.TC_ROUNDTRIP) -> pd.Series:
+def net_returns(monthly_returns: pd.Series | np.ndarray, turnover: pd.Series | np.ndarray,
+                tc_roundtrip: float = cfg.TC_ROUNDTRIP) -> pd.Series:
     r = pd.Series(monthly_returns)
     to = pd.Series(turnover).reindex(r.index).fillna(0.0)
     return (1 + r) * (1 - to * tc_roundtrip / 2) - 1
 
 
-def net_sharpe(monthly_returns, turnover, tc_roundtrip: float = cfg.TC_ROUNDTRIP,
+def net_sharpe(monthly_returns: pd.Series | np.ndarray, turnover: pd.Series | np.ndarray,
+               tc_roundtrip: float = cfg.TC_ROUNDTRIP,
                rf_monthly: float = cfg.RF_MONTHLY) -> float:
     """Sharpe ratio of gross returns after deducting turnover × TC_roundtrip / 2."""
     return sharpe_ratio(net_returns(monthly_returns, turnover, tc_roundtrip), rf_monthly)
@@ -96,7 +98,8 @@ def _hac_qs(y: np.ndarray) -> np.ndarray:
     return psi * T / (T - k)
 
 
-def ledoit_wolf_sharpe_test(returns_a, returns_b, rf_monthly: float = cfg.RF_MONTHLY):
+def ledoit_wolf_sharpe_test(returns_a: pd.Series | np.ndarray, returns_b: pd.Series | np.ndarray,
+                            rf_monthly: float = cfg.RF_MONTHLY) -> tuple[float, float]:
     """H0: SR_a = SR_b. Returns (z statistic, two-sided p-value).
 
     Delta method on (μ_a, μ_b, E[r_a²], E[r_b²]) with a QS-kernel HAC estimate of
@@ -142,6 +145,14 @@ def deflated_sharpe_ratio(sharpe: float, n_trials: int, T: int, skew: float, kur
         sr0 = 0.0
     denom = np.sqrt(max(1 - skew * sharpe + (kurtosis - 1) / 4 * sharpe ** 2, 1e-12))
     return float(stats.norm.cdf((sharpe - sr0) * np.sqrt(T - 1) / denom))
+
+
+def certainty_equivalent(monthly_returns: pd.Series | np.ndarray,
+                         gamma: float = cfg.CER_GAMMA) -> float:
+    """Annualised certainty-equivalent return: CER = mu - (gamma/2)*sigma^2."""
+    mu = annualised_return(monthly_returns)
+    sigma2 = annualised_vol(monthly_returns) ** 2
+    return float(mu - 0.5 * gamma * sigma2)
 
 
 def summary_metrics(net: pd.Series, gross: pd.Series, turnover: pd.Series) -> dict:

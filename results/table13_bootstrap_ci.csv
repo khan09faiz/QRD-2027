@@ -1,0 +1,9 @@
+Target,Estimate,CI Low,CI High
+Mean Net Sharpe (Aggressive),0.857778,0.399609,1.422903
+Mean Net Sharpe (Robust),0.758677,0.289850,1.306694
+Mean Net Sharpe (Static),0.815672,0.353422,1.399841
+Mean Net Sharpe (Gate-P),1.005273,0.549276,1.494614
+Mean Net Sharpe (Gate-R),0.823294,0.363912,1.394014
+Mean Net Sharpe (Matched),0.827044,0.367920,1.400066
+SR Diff (Gate-R minus Static),0.007622,-0.037135,0.042704
+SR Diff (Gate-R minus Gate-P),-0.004884,-0.085064,0.075660

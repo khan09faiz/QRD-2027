@@ -118,6 +118,8 @@ RF_ANNUAL = 0.065
 RF_MONTHLY = (1 + RF_ANNUAL) ** (1 / 12) - 1
 RF_DAILY = (1 + RF_ANNUAL) ** (1 / 252) - 1
 
+CER_GAMMA = 5.0          # risk aversion for the certainty-equivalent return (annualised)
+
 # ---------------------------------------------------------------------------
 # Reporting
 # ---------------------------------------------------------------------------
@@ -145,12 +147,19 @@ STRATEGY_LABELS = {
 CACHE_VERSION = "v4"
 
 # ---------------------------------------------------------------------------
+# Bootstrap confidence intervals on reported tables (monthly series)
+# ---------------------------------------------------------------------------
+CI_LEVEL = 0.95
+CI_B = 1000             # resamples
+CI_BLOCK_MONTHS = 6     # mean block length, months (distinct from BOOT_BLOCK, which is in days)
+
+# ---------------------------------------------------------------------------
 # Monte Carlo (paper Section 4, Appendix C): unconstrained GMV vs 1/N
 # ---------------------------------------------------------------------------
 MC_T = COV_WINDOW                 # window length; c = N / MC_T
 MC_N_GRID = [25, 50, 100, 150]    # c ≈ 0.10, 0.20, 0.40, 0.60
 MC_SCENARIOS = ["S1", "S2", "S3"] # static / changing signal / changing volatility
-MC_PATHS = 5                      # independent paths per scenario and N
+MC_PATHS = 500                    # independent paths per scenario and N (~12 h run)
 MC_MONTHS = 200                   # windows per path (one full sine cycle in S2, S3)
 MC_STATES = 9                     # sine wave discretised to this many parameter states
 MC_TRUTH_REPS = 5000              # fresh windows per state for the true d̄, S, V

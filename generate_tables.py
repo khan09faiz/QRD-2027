@@ -8,6 +8,8 @@ import pandas as pd
 from scipy import stats
 
 import config as cfg
+import robustness
+from disagreement_gate import stationary_bootstrap_indices
 from metrics import (annualised_return, annualised_vol, deflated_sharpe_ratio,
                      ledoit_wolf_sharpe_test, max_drawdown, sharpe_ratio, summary_metrics)
 
@@ -93,6 +95,57 @@ def table5_subperiods(res) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def _pooled_series(res: dict, variant: str, pairs: list[str]) -> pd.Series:
+    """Equal-weighted mean of the net return series across pairs for one variant,
+    on the common index where all of them are defined."""
+    series = [res["net"][(p, variant)] for p in pairs]
+    common = series[0].index
+    for s in series[1:]:
+        common = common.intersection(s.index)
+    return pd.concat([s.reindex(common) for s in series], axis=1).mean(axis=1)
+
+
+def bootstrap_ci(series: pd.Series, stat_func, n_boot: int = cfg.CI_B,
+                 block: float = cfg.CI_BLOCK_MONTHS, ci: float = cfg.CI_LEVEL,
+                 seed: int = cfg.BOOT_SEED) -> tuple[float, float]:
+    """Empirical (1-ci)/2, 1-(1-ci)/2 percentiles of stat_func under the stationary
+    block bootstrap over time (Politis & Romano 1994)."""
+    rng = np.random.default_rng(seed)
+    x = np.asarray(series, float)
+    T = len(x)
+    idx = stationary_bootstrap_indices(T, block, n_boot, rng)
+    stats_ = np.array([stat_func(x[idx[b]]) for b in range(n_boot)])
+    alpha = (1 - ci) / 2
+    lo, hi = np.quantile(stats_, [alpha, 1 - alpha])
+    return float(lo), float(hi)
+
+
+def table13_bootstrap_ci(res: dict, main: str = cfg.MAIN_VARIANT) -> pd.DataFrame:
+    """95% block-bootstrap CIs for the mean net Sharpe per variant (pooled equally
+    across pairs), and for the Sharpe difference Gate-R minus Static / Gate-R minus
+    Gate-P on that same pooled series."""
+    pairs = list(res["gate"].keys())
+    sr = lambda x: sharpe_ratio(x) if len(x) > 2 else np.nan  # noqa: E731
+    rows = []
+    pooled = {v: _pooled_series(res, v, pairs) for v in cfg.VARIANTS}
+    for v, s in pooled.items():
+        lo, hi = bootstrap_ci(s, sr)
+        rows.append({"Target": f"Mean Net Sharpe ({v})", "Estimate": sr(s.values),
+                     "CI Low": lo, "CI High": hi})
+    for other in ("Static", "Gate-P"):
+        common = pooled[main].index.intersection(pooled[other].index)
+        g, o = pooled[main].reindex(common).values, pooled[other].reindex(common).values
+        T = len(g)
+        rng = np.random.default_rng(cfg.BOOT_SEED)
+        idx = stationary_bootstrap_indices(T, cfg.CI_BLOCK_MONTHS, cfg.CI_B, rng)
+        diffs = np.array([sr(g[idx[b]]) - sr(o[idx[b]]) for b in range(cfg.CI_B)])
+        alpha = (1 - cfg.CI_LEVEL) / 2
+        lo, hi = np.quantile(diffs, [alpha, 1 - alpha])
+        rows.append({"Target": f"SR Diff ({main} minus {other})", "Estimate": sr(g) - sr(o),
+                     "CI Low": float(lo), "CI High": float(hi)})
+    return pd.DataFrame(rows)
+
+
 def main(res: dict | None = None) -> dict:
     res = res or load_results()
     out = cfg.RESULTS_DIR
@@ -122,6 +175,12 @@ def main(res: dict | None = None) -> dict:
     tables["table12"] = pd.DataFrame({p: g["delta"].describe()[["mean", "std", "min", "max"]]
                                       for p, g in res["gate_r"].items()}).T
     tables["table12"].to_csv(out / "table12_gate_r_delta_by_pair.csv", float_format="%.6f")
+
+    tables["table13"] = table13_bootstrap_ci(res)
+    tables["table13"].to_csv(out / "table13_bootstrap_ci.csv", index=False, float_format="%.6f")
+
+    tables["table14"] = robustness.cost_sensitivity(res)
+    tables["table14"].to_csv(out / "table14_cost_sensitivity.csv", index=False, float_format="%.6f")
     return tables
 
 

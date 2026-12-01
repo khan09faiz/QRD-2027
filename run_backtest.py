@@ -5,6 +5,7 @@ import logging
 import pickle
 import sys
 import time
+from typing import Callable
 
 import pandas as pd
 
@@ -17,7 +18,7 @@ from data_loader import load_india_vix, load_index, load_prices
 from strategies import AGGRESSIVE, ROBUST
 
 
-def setup_logging():
+def setup_logging() -> None:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")   # δ, ², √ on Windows consoles
     fmt = "%(asctime)s %(levelname)s %(name)s: %(message)s"
@@ -34,12 +35,12 @@ def setup_logging():
             h.addFilter(lambda r: r.name != "strategies")
 
 
-def build_pairs():
+def build_pairs() -> list[tuple[str, Callable, Callable]]:
     return [(f"{cfg.STRATEGY_LABELS[a.__name__]} vs {cfg.STRATEGY_LABELS[r.__name__]}", a, r)
             for a in AGGRESSIVE for r in ROBUST]
 
 
-def save_csvs(res):
+def save_csvs(res: dict) -> None:
     out = cfg.RESULTS_DIR
     flat = lambda d: pd.DataFrame({f"{p}|{v}": s for (p, v), s in d.items()})  # noqa: E731
     flat(res["net"]).to_csv(out / "monthly_returns_net.csv", float_format="%.8f")
@@ -50,7 +51,7 @@ def save_csvs(res):
     res["n_assets"].to_csv(out / "n_assets.csv", header=["n_assets"])
 
 
-def main():
+def main() -> None:
     setup_logging()
     log = logging.getLogger("run_backtest")
     t0 = time.time()
@@ -85,7 +86,7 @@ def main():
     log.info("Finished in %.1fs", time.time() - t0)
 
 
-def print_summary(res, tables, bt):
+def print_summary(res: dict, tables: dict, bt: Backtest) -> None:
     pd.set_option("display.width", 160)
     pd.set_option("display.max_columns", 20)
     t1 = tables["table1"]
@@ -123,13 +124,13 @@ def print_summary(res, tables, bt):
 
     rob = res["robustness"]
     r2 = rob["vol_proxy"]["r2"]
-    print("\nVol-proxy test — mean R² on realised vol + VIX proxy: "
+    print("\nVol-proxy test — mean R² on realised vol + India VIX: "
           f"D_t {r2['R2_D'].mean():.3f} | δ Gate-P {r2['R2_delta_gate_p'].mean():.3f} | "
           f"δ Gate-R {r2['R2_delta_gate_r'].mean():.3f}")
-    if "R2_D_ivix" in r2:
-        print("Vol-proxy test — mean R² on realised vol + India VIX: "
-              f"D_t {r2['R2_D_ivix'].mean():.3f} | δ Gate-P {r2['R2_delta_gate_p_ivix'].mean():.3f} | "
-              f"δ Gate-R {r2['R2_delta_gate_r_ivix'].mean():.3f}")
+    if "R2_D_proxy" in r2:
+        print("Vol-proxy test — mean R² on realised vol + VIX proxy: "
+              f"D_t {r2['R2_D_proxy'].mean():.3f} | δ Gate-P {r2['R2_delta_gate_p_proxy'].mean():.3f} | "
+              f"δ Gate-R {r2['R2_delta_gate_r_proxy'].mean():.3f}")
     print(rob["vol_proxy"]["performance"].round(3).to_string())
     print("\nGate-R vs analytical intensity (unconstrained GMV vs 1/N):")
     print(rob["bps_validation"]["summary"].round(4).to_string())
