@@ -4,6 +4,7 @@ import pandas as pd
 
 import config as cfg
 from backtest import Backtest
+import robustness
 from strategies import equal_weight, min_variance
 
 
@@ -74,3 +75,36 @@ def test_empty_variant_no_crash(monkeypatch):
     for v in cfg.VARIANTS:
         if v != "Gate-P":
             assert not res["net"][(pair, v)].empty, v
+
+
+def _small_setup(monkeypatch, tmp_path):
+    prices = _synthetic_prices()
+    monkeypatch.setattr(cfg, "START_DATE", str(prices.index[0].date()))
+    monkeypatch.setattr(cfg, "END_DATE", str(prices.index[-1].date()))
+    monkeypatch.setattr(cfg, "OOS_START", str(prices.index[0].date()))
+    monkeypatch.setattr(cfg, "BOOT_B", 20)
+    monkeypatch.setattr(cfg, "N_JOBS", 1)
+    monkeypatch.setattr(cfg, "WEIGHTS_CACHE", tmp_path / "weights_cache.pkl")
+    monkeypatch.setattr(cfg, "BOOT_CACHE", tmp_path / "bootstrap_cache.pkl")
+    return prices
+
+
+def test_no_cache_written_without_use_cache(monkeypatch, tmp_path):
+    """use_cache=False must not overwrite data/ caches (a test run once replaced them)."""
+    prices = _small_setup(monkeypatch, tmp_path)
+    bt = Backtest(prices, [("MinVar vs EW", min_variance, equal_weight)], use_cache=False, lookback=3)
+    bt.run_gate_r("MinVar vs EW")
+    assert not cfg.WEIGHTS_CACHE.exists() and not cfg.BOOT_CACHE.exists()
+
+
+def test_block_length_sensitivity(monkeypatch, tmp_path):
+    prices = _small_setup(monkeypatch, tmp_path)
+    block_before = cfg.BOOT_BLOCK
+    bt = Backtest(prices, [("MinVar vs EW", min_variance, equal_weight)], use_cache=False, lookback=3)
+    out = robustness.run_block_length_sensitivity(bt, grid=[5, 10])
+    assert list(out.index) == ["MinVar vs EW"]
+    assert sorted(out["mean_delta"].columns) == [5, 10]
+    assert out["mean_delta"].stack().between(0, 1).all()
+    assert np.isfinite(out["gate_r_net_sharpe"].values).all()
+    assert cfg.BOOT_BLOCK == block_before and bt.use_cache is False
+    assert not cfg.BOOT_CACHE.exists()

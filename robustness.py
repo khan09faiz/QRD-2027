@@ -244,3 +244,26 @@ def run_bps_validation(backtest: Backtest) -> dict:
         "net_sharpe_bps": sharpe_ratio(net_b),
     })
     return {"series": df, "summary": summary}
+
+
+def run_block_length_sensitivity(backtest: Backtest, grid: list[int] = cfg.BOOT_BLOCK_GRID) -> pd.DataFrame:
+    """Gate-R net Sharpe (common period, as in Table 1) and mean δ (full period) for each
+    mean block length (days) of the stationary bootstrap. Re-runs the bootstrap once per
+    block length; the bootstrap cache is neither read nor written."""
+    start = backtest.run_gated(backtest.pairs[0][0])["net"].index[0]   # first Gate-P month
+    saved_block, saved_cache = cfg.BOOT_BLOCK, backtest.use_cache
+    backtest.use_cache = False
+    rows = []
+    try:
+        for block in grid:
+            cfg.BOOT_BLOCK = block
+            backtest.boot, backtest._gate_r_cache = None, {}
+            for pair, _, _ in backtest.pairs:
+                res = backtest.run_gate_r(pair)
+                rows.append({"pair": pair, "block": block,
+                             "gate_r_net_sharpe": sharpe_ratio(res["net"].loc[start:]),
+                             "mean_delta": float(res["delta"].mean())})
+    finally:
+        cfg.BOOT_BLOCK, backtest.use_cache = saved_block, saved_cache
+        backtest.boot, backtest._gate_r_cache = None, {}
+    return pd.DataFrame(rows).pivot(index="pair", columns="block").reindex([p for p, _, _ in backtest.pairs])

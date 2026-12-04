@@ -165,9 +165,10 @@ class Backtest:
         self.weights = {n: pd.DataFrame(r).T.reindex(columns=self.tickers).fillna(0.0)
                         for n, r in rows.items()}
         self.fallbacks = dict(strat.FALLBACK_COUNTS)
-        with open(cfg.WEIGHTS_CACHE, "wb") as f:
-            pickle.dump({"key": key, "weights": self.weights, "covs": self.covs,
-                         "rebal_dates": self.rebal_dates, "fallbacks": self.fallbacks}, f)
+        if self.use_cache:   # use_cache=False (tests, sensitivity runs) must not overwrite the cache
+            with open(cfg.WEIGHTS_CACHE, "wb") as f:
+                pickle.dump({"key": key, "weights": self.weights, "covs": self.covs,
+                             "rebal_dates": self.rebal_dates, "fallbacks": self.fallbacks}, f)
         log.info("Computed and cached weights for %d rebalance dates.", len(rebal_dates))
 
     # ------------------------------------------------------------ bootstrap
@@ -196,8 +197,9 @@ class Backtest:
         log.info("Bootstrapping %d strategies x %d dates x B=%d ...", len(names), len(jobs), cfg.BOOT_B)
         with ProcessPoolExecutor(max_workers=cfg.N_JOBS) as pool:
             self.boot = dict(pool.map(_bootstrap_weights, jobs))
-        with open(cfg.BOOT_CACHE, "wb") as f:
-            pickle.dump({"key": key, "boot": self.boot}, f)
+        if self.use_cache:
+            with open(cfg.BOOT_CACHE, "wb") as f:
+                pickle.dump({"key": key, "boot": self.boot}, f)
 
     def _boot(self, name: str, t, n: int) -> np.ndarray:
         """B x N bootstrap weights; constant 1/N for equal weight."""

@@ -95,6 +95,7 @@ BOOT_B = 200            # bootstrap resamples per rebalance date (§5.4)
 BOOT_BLOCK = 20         # mean block length (days) of the stationary bootstrap
 BOOT_SEED = 2027
 N_JOBS = None           # worker processes for the bootstrap (None = all cores)
+BOOT_BLOCK_GRID = [10, 20, 40]   # Gate-R block-length sensitivity (days)
 
 # ---------------------------------------------------------------------------
 # Gate-P (benchmark): percentile of raw disagreement
@@ -152,6 +153,13 @@ CACHE_VERSION = "v4"
 CI_LEVEL = 0.95
 CI_B = 1000             # resamples
 CI_BLOCK_MONTHS = 6     # mean block length, months (distinct from BOOT_BLOCK, which is in days)
+
+# Ledoit & Wolf (2008, Section 3.2.2) studentized circular block bootstrap for Sharpe
+# differences, and the joint test of the average Sharpe gap across pairs.
+SR_BOOT_M = 4999                 # bootstrap resamples per test
+SR_BOOT_BLOCK = 5                # circular block size, months (main specification)
+SR_BOOT_BLOCK_GRID = [3, 5, 8]   # block sizes reported as a sensitivity check
+SR_BOOT_SEED = 2027
 
 # ---------------------------------------------------------------------------
 # Monte Carlo (paper Section 4, Appendix C): unconstrained GMV vs 1/N
