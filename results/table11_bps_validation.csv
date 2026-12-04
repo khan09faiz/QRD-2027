@@ -7,3 +7,4 @@ ann_vol_gate_r,0.156679
 ann_vol_bps,0.154151
 net_sharpe_gate_r,0.905544
 net_sharpe_bps,0.788929
+spearman_delta_alpha,0.867455

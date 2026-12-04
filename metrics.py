@@ -98,6 +98,26 @@ def _hac_qs(y: np.ndarray) -> np.ndarray:
     return psi * T / (T - k)
 
 
+def _sharpe_diff_parts(x: np.ndarray) -> tuple[float, np.ndarray, np.ndarray]:
+    """For excess returns x (T x 2): Sharpe difference, centred moment series y (T x 4)
+    and the delta-method gradient (Ledoit & Wolf 2008, Section 2)."""
+    mu = x.mean(0)
+    gam = (x ** 2).mean(0)
+    var = gam - mu ** 2
+    diff = mu[0] / np.sqrt(var[0]) - mu[1] / np.sqrt(var[1])
+    y = np.column_stack([x[:, 0] - mu[0], x[:, 1] - mu[1], x[:, 0] ** 2 - gam[0], x[:, 1] ** 2 - gam[1]])
+    grad = np.array([
+        gam[0] / var[0] ** 1.5, -gam[1] / var[1] ** 1.5,
+        -mu[0] / (2 * var[0] ** 1.5), mu[1] / (2 * var[1] ** 1.5),
+    ])
+    return float(diff), y, grad
+
+
+def _excess_pair(returns_a, returns_b, rf_monthly: float) -> np.ndarray:
+    df = pd.concat([pd.Series(returns_a), pd.Series(returns_b)], axis=1).dropna()
+    return df.values - rf_monthly
+
+
 def ledoit_wolf_sharpe_test(returns_a: pd.Series | np.ndarray, returns_b: pd.Series | np.ndarray,
                             rf_monthly: float = cfg.RF_MONTHLY) -> tuple[float, float]:
     """H0: SR_a = SR_b. Returns (z statistic, two-sided p-value).
@@ -105,22 +125,71 @@ def ledoit_wolf_sharpe_test(returns_a: pd.Series | np.ndarray, returns_b: pd.Ser
     Delta method on (μ_a, μ_b, E[r_a²], E[r_b²]) with a QS-kernel HAC estimate of
     the long-run covariance (Ledoit & Wolf 2008, Section 3.1).
     """
-    df = pd.concat([pd.Series(returns_a), pd.Series(returns_b)], axis=1).dropna()
-    x = df.values - rf_monthly
+    x = _excess_pair(returns_a, returns_b, rf_monthly)
     T = len(x)
-    mu = x.mean(0)
-    gam = (x ** 2).mean(0)
-    var = gam - mu ** 2
-    diff = mu[0] / np.sqrt(var[0]) - mu[1] / np.sqrt(var[1])
-    y = np.column_stack([x[:, 0] - mu[0], x[:, 1] - mu[1], x[:, 0] ** 2 - gam[0], x[:, 1] ** 2 - gam[1]])
+    diff, y, grad = _sharpe_diff_parts(x)
     psi = _hac_qs(y)
-    grad = np.array([
-        gam[0] / var[0] ** 1.5, -gam[1] / var[1] ** 1.5,
-        -mu[0] / (2 * var[0] ** 1.5), mu[1] / (2 * var[1] ** 1.5),
-    ])
     se = np.sqrt(max(grad @ psi @ grad, 1e-300) / T)
     z = diff / se
     return float(z), float(2 * (1 - stats.norm.cdf(abs(z))))
+
+
+def circular_block_indices(T: int, block: int, M: int, rng) -> np.ndarray:
+    """M x (l*block) row indices of the circular block bootstrap, l = T // block blocks."""
+    n_blocks = T // block
+    starts = rng.integers(0, T, size=(M, n_blocks))
+    return ((starts[:, :, None] + np.arange(block)) % T).reshape(M, n_blocks * block)
+
+
+def ledoit_wolf_bootstrap_sharpe_test(returns_a: pd.Series | np.ndarray, returns_b: pd.Series | np.ndarray,
+                                      block: int = cfg.SR_BOOT_BLOCK, M: int = cfg.SR_BOOT_M,
+                                      seed: int = cfg.SR_BOOT_SEED,
+                                      rf_monthly: float = cfg.RF_MONTHLY) -> float:
+    """H0: SR_a = SR_b. Two-sided p-value of the studentized circular block bootstrap
+    (Ledoit & Wolf 2008, Section 3.2.2 and Remark 3.2).
+
+    The original standard error uses the QS-kernel HAC estimate (not prewhitened);
+    each resample uses the block-sum ("natural") standard error.
+    """
+    x = _excess_pair(returns_a, returns_b, rf_monthly)
+    T = len(x)
+    diff, y, grad = _sharpe_diff_parts(x)
+    se = np.sqrt(max(grad @ _hac_qs(y) @ grad, 1e-300) / T)
+    d = abs(diff) / se
+    idx = circular_block_indices(T, block, M, np.random.default_rng(seed))
+    n_blocks = idx.shape[1] // block
+    d_star = np.empty(M)
+    for m in range(M):
+        diff_b, y_b, grad_b = _sharpe_diff_parts(x[idx[m]])
+        psi_blocks = y_b.reshape(n_blocks, block, 4).sum(1) / np.sqrt(block)
+        psi_b = psi_blocks.T @ psi_blocks / n_blocks
+        se_b = np.sqrt(max(grad_b @ psi_b @ grad_b, 1e-300) / len(y_b))
+        d_star[m] = abs(diff_b - diff) / se_b
+    return float((np.sum(d_star >= d) + 1) / (M + 1))
+
+
+def average_sharpe_diff_test(returns_a: pd.DataFrame, returns_b: pd.DataFrame,
+                             block: int = cfg.SR_BOOT_BLOCK, M: int = cfg.SR_BOOT_M,
+                             seed: int = cfg.SR_BOOT_SEED, level: float = cfg.CI_LEVEL) -> dict:
+    """H0: the average over pairs (columns) of SR_a − SR_b is zero.
+
+    Annualised Sharpe ratios. Months are resampled jointly across all pairs with the
+    circular block bootstrap, so cross-pair dependence is kept. Basic bootstrap
+    p-value and confidence interval for the average difference.
+    """
+    a, b = returns_a.values, returns_b.values
+    stat = lambda i: float(np.mean([sharpe_ratio(a[i, k]) - sharpe_ratio(b[i, k])  # noqa: E731
+                                    for k in range(a.shape[1])]))
+    T = len(a)
+    est = stat(np.arange(T))
+    idx = circular_block_indices(T, block, M, np.random.default_rng(seed))
+    boot = np.array([stat(idx[m]) for m in range(M)])
+    q_lo, q_hi = np.quantile(boot, [(1 - level) / 2, 1 - (1 - level) / 2])
+    p = (np.sum(np.abs(boot - est) >= abs(est)) + 1) / (M + 1)
+    return {"Mean SR A": float(np.mean([sharpe_ratio(a[:, k]) for k in range(a.shape[1])])),
+            "Mean SR B": float(np.mean([sharpe_ratio(b[:, k]) for k in range(b.shape[1])])),
+            "Diff": est, "CI Low": float(2 * est - q_hi), "CI High": float(2 * est - q_lo),
+            "p-value": float(p)}
 
 
 # ---------------------------------------------------------------------------

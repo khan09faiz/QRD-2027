@@ -70,7 +70,7 @@ def figure1(res: dict, pair: str = cfg.PRIMARY_PAIR) -> None:
     axes[1].set_ylim(0, 1.02)
     axes[1].set_ylabel("δ (weight on aggressive)")
     axes[1].legend(loc="upper right")
-    axes[0].set_title(f"Disagreement gates — {pair} (Nifty 50). Shaded: 21-day vol > "
+    axes[0].set_title(f"Disagreement gates — {pair} (Nifty {cfg.UNIVERSE[5:]}). Shaded: 21-day vol > "
                       f"{cfg.HIGH_VOL_THRESHOLD:.0%} ann.", loc="left")
     _save(fig, "figure1_disagreement_timeseries")
 
