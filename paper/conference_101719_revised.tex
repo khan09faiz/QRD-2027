@@ -276,7 +276,7 @@ $\bar{\delta}_{\text{Gate-R}}$ & 0.910 & 0.901 & 0.764 & 0.000 \\
 \centering
 \caption{Monte Carlo, Static Design: Bias of $\hat{V}$ and Loss Relative to the Oracle, Unconstrained and Long-Only Minimum Variance vs.\ $1/N$}
 \label{tab:mc_constraint}
-\begin{small}
+\begin{footnotesize}
 \setlength{\tabcolsep}{3.5pt}
 \begin{tabular}{l l r r r r r}
 \toprule
@@ -293,7 +293,7 @@ Long-only & 25 & $-22.2\%$ & 1.024 & 1.024 & 2.606 & 1.119 \\
  & 150 & $-19.9\%$ & 1.015 & 1.017 & 2.582 & 1.121 \\
 \bottomrule
 \end{tabular}
-\end{small}
+\end{footnotesize}
 \vspace{2pt}
 \par\noindent\footnotesize Bias $\hat{V}$: mean of $\hat{V}$ over the true $V$, minus one. Loss columns: mean loss divided by the oracle's mean loss.
 \end{table}
@@ -399,7 +399,7 @@ LW-MinVar vs ERC   & \textbf{1.178} & 1.067 & 1.146 & 1.134 & 1.175 & 1.175 & 1.
 \centering
 \caption{Averages Across the 10 Pairs, Common Period: Net Sharpe, Net CER ($\gamma=5$, \% p.a.), Monthly Turnover (\%), Maximum Drawdown (\%, Before Costs)}
 \label{tab:summary}
-\begin{small}
+\begin{footnotesize}
 \setlength{\tabcolsep}{3.5pt}
 \begin{tabular}{l cccc cccc}
 \toprule
@@ -416,7 +416,7 @@ Tu--Zhou   & 0.976 & 16.4 & 21.8 & 23.5 & 1.125 & 19.7 & 24.5 & 23.8 \\
 Matched    & 0.984 & 16.5 & 18.1 & 22.8 & 1.120 & 19.5 & 21.4 & 23.5 \\
 \bottomrule
 \end{tabular}
-\end{small}
+\end{footnotesize}
 \end{table}
 
 \textbf{Turnover and certainty equivalents.} Gate-R trades more than the fixed blends (20.6\% a month on Nifty~50 against 15.7\% for Static) because its weight moves, but less than the optimiser alone (26.6\%). Its CER is within 0.3 percentage points of Static on Nifty~50 and above it on Nifty~100 (Table~\ref{tab:summary}).
@@ -481,7 +481,7 @@ InvVol--ERC    & Matched    & $-2.42$ & 0.016 & 0.025 & 0.888 & 0.234 \\
 \centering
 \caption{Sharpe Difference Tests, Gate-R vs.\ Alternatives, Nifty 100: Tests Rejecting at the Unadjusted 5\% Level (of 60)}
 \label{tab:sharpe_tests_n100}
-\begin{small}
+\begin{footnotesize}
 \setlength{\tabcolsep}{2.5pt}
 \begin{tabular}{l l r r r r r}
 \toprule
@@ -506,7 +506,7 @@ InvVol--ERC   & Tu--Zhou    & $+2.73$ & 0.006 & 0.031 & 0.337 & 0.048 \\
 LW-MinVar--EW & Robust      & $+2.09$ & 0.037 & 0.042 & 1.000 & 0.130 \\
 \bottomrule
 \end{tabular}
-\end{small}
+\end{footnotesize}
 \vspace{2pt}
 \par\noindent\footnotesize See Table~\ref{tab:sharpe_tests}.
 \end{table}
@@ -895,6 +895,7 @@ Matched    & 1.002 & 0.984 & 0.969 & 1.141 & 1.120 & 1.103 \\
 \label{tab:rf}
 \begin{small}
 \setlength{\tabcolsep}{3pt}
+\resizebox{\columnwidth}{!}{%
 \begin{tabular}{l ccc ccc}
 \toprule
 & \multicolumn{3}{c}{\textbf{Nifty 50}} & \multicolumn{3}{c}{\textbf{Nifty 100}} \\
@@ -909,7 +910,7 @@ Gate-R     & 1.120 (5) & 0.976 (5) & 0.890 (5) & 1.255 (4) & 1.117 (4) & 1.036 (
 Tu--Zhou   & 1.121 (4) & 0.976 (4) & 0.891 (4) & 1.262 (1) & 1.125 (1) & 1.044 (1) \\
 Matched    & 1.129 (2) & 0.984 (3) & 0.898 (3) & 1.259 (2) & 1.120 (3) & 1.038 (3) \\
 \bottomrule
-\end{tabular}
+\end{tabular}}
 \end{small}
 \end{table}
 
