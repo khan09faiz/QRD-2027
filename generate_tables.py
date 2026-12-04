@@ -10,7 +10,8 @@ from scipy import stats
 import config as cfg
 import robustness
 from disagreement_gate import stationary_bootstrap_indices
-from metrics import (annualised_return, annualised_vol, deflated_sharpe_ratio,
+from metrics import (annualised_return, annualised_vol, average_sharpe_diff_test,
+                     deflated_sharpe_ratio, ledoit_wolf_bootstrap_sharpe_test,
                      ledoit_wolf_sharpe_test, max_drawdown, sharpe_ratio, summary_metrics)
 
 
@@ -52,6 +53,51 @@ def table2_sharpe_tests(res, main: str = cfg.MAIN_VARIANT) -> pd.DataFrame:
                          f"SR {main}": sharpe_ratio(g_c), "SR Other": sharpe_ratio(o_c),
                          "SR Diff": sharpe_ratio(g_c) - sharpe_ratio(o_c), "z": z, "p-value": p})
     return pd.DataFrame(rows)
+
+
+def table2b_bootstrap_tests(res, main: str = cfg.MAIN_VARIANT,
+                            blocks: list[int] = cfg.SR_BOOT_BLOCK_GRID) -> pd.DataFrame:
+    """Same 50 comparisons as Table 2, with p-values of the Ledoit-Wolf studentized
+    circular block bootstrap for each block size (months)."""
+    rows = []
+    for pair in res["gate"]:
+        g = res["net"][(pair, main)]
+        for other in (v for v in cfg.VARIANTS if v != main):
+            o = res["net"][(pair, other)]
+            common = g.index.intersection(o.index)
+            g_c, o_c = g.reindex(common), o.reindex(common)
+            row = {"Pair": pair, "Comparison": f"{main} vs {other}", "Months": len(common),
+                   "SR Diff": sharpe_ratio(g_c) - sharpe_ratio(o_c)}
+            for b in blocks:
+                row[f"p boot (b={b})"] = ledoit_wolf_bootstrap_sharpe_test(g_c, o_c, block=b)
+            rows.append(row)
+    return pd.DataFrame(rows)
+
+
+AVERAGE_GAP_COMPARISONS = [("Gate-R", "Static"), ("Gate-R", "Gate-P"),
+                           ("Gate-P", "Static"), ("Gate-R", "Aggressive")]
+
+
+def table2c_average_gap(res, start=None) -> pd.DataFrame:
+    """Joint block-bootstrap test of the average net Sharpe gap across the 10 pairs,
+    on the common period (as in Table 1)."""
+    start = common_start(res) if start is None else start
+    pairs = list(res["gate"])
+    frame = lambda v: pd.DataFrame({p: res["net"][(p, v)].loc[start:] for p in pairs})  # noqa: E731
+    rows = []
+    for a, b in AVERAGE_GAP_COMPARISONS:
+        A, B = frame(a), frame(b)
+        common = A.dropna().index.intersection(B.dropna().index)
+        rows.append({"Comparison": f"{a} minus {b}", "Months": len(common),
+                     **average_sharpe_diff_test(A.loc[common], B.loc[common])})
+    return pd.DataFrame(rows)
+
+
+def table11_bps(bps: dict) -> pd.Series:
+    """BPS summary plus the Spearman rank correlation of δ_R and α, from the stored series."""
+    s = bps["series"].astype(float)
+    spearman = pd.Series({"spearman_delta_alpha": s["delta_gate_r"].corr(s["alpha_bps"], method="spearman")})
+    return pd.concat([bps["summary"], spearman])
 
 
 def _distinct_keys(net: dict) -> list:
@@ -155,11 +201,15 @@ def main(res: dict | None = None) -> dict:
         "table2": table2_sharpe_tests(res),
         "table3": table3_deflated(res),
         "table5": table5_subperiods(res),
+        "table2b": table2b_bootstrap_tests(res),
+        "table2c": table2c_average_gap(res),
     }
     tables["table1"].to_csv(out / "table1_main_results.csv", index=False, float_format="%.6f")
     tables["table1_common"].to_csv(out / "table1b_common_period.csv", index=False, float_format="%.6f")
     tables["table2"].to_csv(out / "table2_sharpe_tests.csv", index=False, float_format="%.6f")
     tables["table3"].to_csv(out / "table3_deflated_sr.csv", index=False, float_format="%.6f")
+    tables["table2b"].to_csv(out / "table2b_sharpe_tests_bootstrap.csv", index=False, float_format="%.6f")
+    tables["table2c"].to_csv(out / "table2c_average_sharpe_gap.csv", index=False, float_format="%.6f")
     tables["table5"].to_csv(out / "table5_subperiods.csv", index=False, float_format="%.6f")
 
     rob = res.get("robustness", {})
@@ -170,8 +220,8 @@ def main(res: dict | None = None) -> dict:
         rob["vol_proxy"]["r2"].to_csv(out / "table9_vol_proxy_r2.csv", float_format="%.6f")
         rob["vol_proxy"]["performance"].to_csv(out / "table10_vol_gate_performance.csv", float_format="%.6f")
         if "bps_validation" in rob:
-            rob["bps_validation"]["summary"].to_csv(out / "table11_bps_validation.csv", header=["value"],
-                                                    float_format="%.6f")
+            table11_bps(rob["bps_validation"]).to_csv(out / "table11_bps_validation.csv", header=["value"],
+                                                      float_format="%.6f")
     tables["table12"] = pd.DataFrame({p: g["delta"].describe()[["mean", "std", "min", "max"]]
                                       for p, g in res["gate_r"].items()}).T
     tables["table12"].to_csv(out / "table12_gate_r_delta_by_pair.csv", float_format="%.6f")
